@@ -97,7 +97,7 @@ export default function TasksPage() {
       <div>
         <h1 className="text-2xl font-semibold text-mm-text">Tasks</h1>
         <p className="mt-1 text-sm text-mm-muted">
-          Work assigned to you and your team. My first local UI edit is live. ChatGPT is functional.
+          Work assigned to you and your team. My first local UI edit is live. ChatGPT is completely functional.
         </p>
       </div>
 

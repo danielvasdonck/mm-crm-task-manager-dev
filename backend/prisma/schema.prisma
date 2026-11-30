@@ -1,0 +1,832 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  USER
+}
+
+enum DealStage {
+  LEAD
+  QUALIFIED
+  PROPOSAL
+  NEGOTIATION
+  WON
+  LOST
+}
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  REVIEW
+  COMPLETED
+  ON_HOLD
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         UserRole @default(USER)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  clients Client[] @relation("AccountManager")
+  deals   Deal[]
+  tasks   Task[]   @relation("Assignee")
+  assignedTasks AssignedTask[] @relation("AssignedTasks")
+  createdTasks  AssignedTask[] @relation("CreatedTasks")
+  leadMembers LeadMember[]
+  dealStageChanges DealStageHistory[] @relation("DealStageChanges")
+  salesTargets     SalesTarget[]
+  approvedDocuments      ClientDocument[] @relation("ApprovedDocuments")
+  approvedResearchBriefs ResearchBrief[]  @relation("ApprovedResearchBriefs")
+  approvedAnalyses       DiscoveryAnalysis[] @relation("ApprovedAnalyses")
+  knowledgeChatThreads KnowledgeChatThread[]
+
+
+}
+
+enum DocumentSlot {
+  SOURCE
+  ANALYSIS
+  STRATEGY
+  PROPOSAL
+  MEETINGS
+  WORK_DRAFT
+  WORK_FINAL
+  REPORTING
+  ADMIN
+}
+
+enum DocumentKind {
+  RESEARCH_DOSSIER
+  MEETING_NOTES
+  FOLLOW_UP_QUESTIONS
+  SCOPING_BRIEF
+  SITUATIONAL_ANALYSIS
+  PROPOSAL
+  INTERACTION_LOG
+  OTHER
+}
+
+enum DocumentReviewStatus {
+  DRAFT
+  READY_FOR_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model Client {
+  id              String   @id @default(cuid())
+  name            String
+  industry        String?
+  website         String?
+  accountManagerId String?
+  accountManager  User?    @relation("AccountManager", fields: [accountManagerId], references: [id])
+  automationEnabled Boolean @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  engagementStage ClientEngagementStage @default(PROPOSAL)
+  documents ClientDocument[]
+  attachments ClientAttachment[]
+  companyWatch CompanyWatch?
+  businessEvents BusinessEvent[]
+  knowledgeChatThreads KnowledgeChatThread[]
+  knowledgeIndexedAt DateTime?
+
+
+
+
+
+  sourceLead Lead?
+  contacts  Contact[]
+  deals     Deal[]
+  projects  Project[]
+  campaigns Campaign[]
+  assignedTasks AssignedTask[]
+}
+
+model ClientAttachment {
+  id            String       @id @default(cuid())
+  clientId      String
+  client        Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  leadId        String?
+  slot          DocumentSlot @default(SOURCE)
+  filename      String
+  mimeType      String
+  sizeBytes     Int
+  storagePath   String
+  extractedText String?
+  includeInAi   Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  extractionStatus  String? 
+  extractionMethod  String? 
+
+
+  @@index([clientId])
+}
+
+model ClientDocument {
+  id              String       @id @default(cuid())
+  clientId        String
+  client          Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  leadId          String?
+  slot            DocumentSlot
+  kind            DocumentKind @default(OTHER)
+  title           String
+  contentMarkdown String?
+  mergeKey        String?
+  reviewStatus    DocumentReviewStatus @default(DRAFT)
+  approvedById    String?
+  approvedBy      User?        @relation("ApprovedDocuments", fields: [approvedById], references: [id])
+  approvedAt      DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([clientId, mergeKey])
+  @@index([clientId, slot])
+  @@index([reviewStatus])
+}
+
+model Contact {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  firstName String
+  lastName  String
+  email     String?
+  phone     String?
+  title     String?
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Deal {
+  id                String    @id @default(cuid())
+  clientId          String
+  client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  ownerId           String?
+  owner             User?     @relation(fields: [ownerId], references: [id])
+  title             String
+  value             Decimal   @db.Decimal(12, 2)
+  currency          String    @default("JPY")
+  stage             DealStage @default(LEAD)
+  probability       Int?      // 0–100; null = use stage default
+  expectedCloseDate DateTime?
+  closedAt          DateTime? // set when WON or LOST
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  assignedTasks     AssignedTask[]
+  stageHistory      DealStageHistory[]
+  @@index([stage])
+  @@index([ownerId])
+  @@index([closedAt])
+  @@index([expectedCloseDate])
+}
+
+model DealStageHistory {
+  id          String     @id @default(cuid())
+  dealId      String
+  deal        Deal       @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  fromStage   DealStage?
+  toStage     DealStage
+  changedById String?
+  changedBy   User?      @relation("DealStageChanges", fields: [changedById], references: [id])
+  changedAt   DateTime   @default(now())
+  @@index([dealId, changedAt])
+}
+model SalesTarget {
+  id        String   @id @default(cuid())
+  userId    String?  // null = team-wide target
+  user      User?    @relation(fields: [userId], references: [id])
+  year      Int
+  quarter   Int      // 1–4
+  amount    Decimal  @db.Decimal(12, 2)
+  currency  String   @default("JPY")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([userId, year, quarter])
+}
+
+
+model Project {
+  id        String        @id @default(cuid())
+  clientId  String
+  client    Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name      String
+  status    ProjectStatus @default(PLANNING)
+  startDate DateTime?
+  endDate   DateTime?
+  budget    Decimal?      @db.Decimal(12, 2)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  tasks     Task[]
+  campaigns Campaign[]
+}
+
+model Campaign {
+  id        String         @id @default(cuid())
+  clientId  String
+  client    Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  projectId String?
+  project   Project?       @relation(fields: [projectId], references: [id])
+  name      String
+  channel   String?        // e.g. "Google Ads", "Meta", "Email"
+  status    CampaignStatus @default(DRAFT)
+  budget    Decimal?       @db.Decimal(12, 2)
+  startDate DateTime?
+  endDate   DateTime?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assigneeId  String?
+  assignee    User?     @relation("Assignee", fields: [assigneeId], references: [id])
+  title       String
+  description String?
+  dueDate     DateTime?
+  completed   Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+enum LeadMemberRole {
+  OWNER
+  CONTRIBUTOR
+}
+
+model LeadMember {
+  id        String         @id @default(cuid())
+  leadId    String
+  lead      Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User           @relation(fields: [userId], references: [id])
+  role      LeadMemberRole @default(CONTRIBUTOR)
+  createdAt DateTime       @default(now())
+
+  @@unique([leadId, userId])
+  @@index([userId])
+}
+
+model AssignedTask {
+  id           String               @id @default(cuid())
+  title        String
+  description  String?
+  type         AssignedTaskType     @default(CUSTOM)
+  status       AssignedTaskStatus   @default(TODO)
+  priority     AssignedTaskPriority @default(MEDIUM)
+  dueDate      DateTime?
+
+  assigneeId   String
+  assignee     User   @relation("AssignedTasks", fields: [assigneeId], references: [id])
+  createdById  String
+  createdBy    User   @relation("CreatedTasks", fields: [createdById], references: [id])
+
+  entityType   AssignedTaskEntityType
+  leadId       String?
+  lead         Lead?    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  clientId     String?
+  client       Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  meetingId    String?
+  meeting      Meeting? @relation(fields: [meetingId], references: [id], onDelete: SetNull)
+  dealId       String?
+  deal         Deal?    @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  linkedDocumentId       String?
+  linkedResearchBriefId  String?
+  linkedMeetingId        String?
+  linkedQuestionnaireId  String?
+
+  completedAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([assigneeId, status])
+  @@index([leadId])
+  @@index([clientId])
+  @@index([type, status])
+}
+
+enum AssignedTaskStatus {
+  TODO
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  CANCELLED
+}
+
+enum AssignedTaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum AssignedTaskEntityType {
+  LEAD
+  CLIENT
+  MEETING
+  DEAL
+  CAMPAIGN
+  PROJECT
+}
+
+enum AssignedTaskType {
+  CUSTOM
+
+  // Lead pipeline
+  REVIEW_LEAD_INTAKE
+  RUN_LEAD_RESEARCH
+  APPROVE_RESEARCH
+  SCHEDULE_DISCOVERY_CALL
+  CONDUCT_DISCOVERY_MEETING
+  UPLOAD_MEETING_TRANSCRIPT
+  GENERATE_FOLLOW_UP_QUESTIONS
+  SEND_QUESTIONNAIRE
+  PROMOTE_LEAD_TO_CLIENT
+
+  // Client / delivery
+  DRAFT_SCOPING_BRIEF
+  DRAFT_PROPOSAL
+  REVIEW_PROPOSAL
+  REVIEW_ANALYSIS
+  REVIEW_SCOPING_BRIEF
+  REVIEW_FOLLOW_UP
+  REVIEW_WORK_PLAN
+  CLIENT_KICKOFF_MEETING
+  UPLOAD_MEETING_NOTES
+  RUN_SITUATIONAL_ANALYSIS
+  BUILD_WORK_PLAN
+  CAMPAIGN_SETUP
+  CREATIVE_REVIEW
+  WEEKLY_REPORT
+  MONTHLY_QBR_PREP
+  ADMIN_PACK_PREP
+
+  // Sales
+  UPDATE_DEAL
+  SEND_CONTRACT_FOLLOW_UP
+
+  REVIEW_INTELLIGENCE_INSIGHT
+}
+
+enum LeadStatus {
+  NEW
+  RESEARCH_PENDING
+  RESEARCH_COMPLETE
+  DISCOVERY_SCHEDULED
+  DISCOVERY_COMPLETE
+  QUESTIONNAIRE_GENERATED
+  QUESTIONNAIRE_SENT
+  QUALIFIED
+  DISQUALIFIED
+}
+
+enum QuestionnaireStatus {
+  DRAFT
+  APPROVED
+  SENT
+  COMPLETED
+}
+
+enum LeadActivityType {
+  LEAD_ACCEPTED
+  LEAD_ARCHIVED
+  LEAD_RECEIVED
+  LEAD_APPROVED
+  CLIENT_PROMOTED
+  RESEARCH_GENERATED
+  RESEARCH_APPROVED
+  MEETING_SCHEDULED
+  MEETING_COMPLETED
+  ANALYSIS_GENERATED
+  QUESTIONNAIRE_GENERATED
+  QUESTIONNAIRE_APPROVED
+  QUESTIONNAIRE_SENT
+  STATUS_CHANGED
+  DISQUALIFIED
+  DOCUMENT_GENERATED
+  DOCUMENT_EDITED
+  DOCUMENT_CREATED
+  DOCUMENT_DELETED
+  DOCUMENT_PROMOTED
+  ATTACHMENT_UPLOADED
+  ATTACHMENT_DELETED
+  ENGAGEMENT_CHANGED
+  INTELLIGENCE_EVENT
+  INTELLIGENCE_INSIGHT
+
+}
+
+model Lead {
+  id             String     @id @default(cuid())
+  companyName    String
+  contactName    String
+  email          String
+  phone          String?
+  website        String?
+  source         String?
+  status         LeadStatus @default(NEW)
+  summary        String?
+  leadScore      Int?
+  gmailMessageId String?    @unique
+  gmailThreadId  String?
+  clientId       String?    @unique
+  client         Client?    @relation(fields: [clientId], references: [id])
+  promotedAt     DateTime?
+  automationEnabled Boolean @default(true)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  researchBrief  ResearchBrief?
+  meetings       Meeting[]
+  questionnaires Questionnaire[]
+  activities     LeadActivity[]
+  pipelineStage   PipelineStage        @default(LEAD)
+  archiveOutcome  LeadArchiveOutcome?
+  acceptedAt      DateTime?
+  attachments LeadAttachment[]
+  assignedTasks AssignedTask[]
+  members LeadMember[]
+  companyWatch CompanyWatch?
+  businessEvents BusinessEvent[]
+
+}
+
+model LeadAttachment {
+  id            String       @id @default(cuid())
+  leadId        String
+  lead          Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  slot          DocumentSlot @default(SOURCE)
+  filename      String
+  mimeType      String
+  sizeBytes     Int
+  storagePath   String
+  extractedText String?
+  includeInAi   Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  extractionStatus  String?  
+  extractionMethod  String?
+  @@index([leadId])
+}
+
+enum ResearchRiskLevel {
+  CLEAR
+  LOW
+  ELEVATED
+  HIGH
+  SCAM
+}
+
+model ResearchBrief {
+  id                   String              @id @default(cuid())
+  leadId               String              @unique
+  lead                 Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  companySummary       String?
+  services             String?
+  competitors          String?
+  opportunities        String?
+  risks                String?
+  riskLevel            ResearchRiskLevel?
+  riskSummary          String?
+  recommendedQuestions String?
+  rawMarkdown          String?
+  reviewStatus         DocumentReviewStatus @default(DRAFT)
+  approvedById         String?
+  approvedBy           User?               @relation("ApprovedResearchBriefs", fields: [approvedById], references: [id])
+  approvedAt           DateTime?
+  createdAt            DateTime            @default(now())
+}
+
+model Meeting {
+  id           String    @id @default(cuid())
+  leadId       String
+  lead         Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  title        String
+  scheduledAt  DateTime?
+  completedAt  DateTime?
+  transcript   String?
+  recordingUrl String?
+  createdAt    DateTime  @default(now())
+
+  analysis DiscoveryAnalysis?
+  assignedTasks AssignedTask[]
+}
+
+model DiscoveryAnalysis {
+  id                 String               @id @default(cuid())
+  meetingId          String               @unique
+  meeting            Meeting              @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  businessGoals      String?
+  painPoints         String?
+  currentMarketing   String?
+  decisionMakers     String?
+  budgetSignals      String?
+  missingInformation String?
+  summary            String?
+  rawAnalysis        String?
+  reviewStatus       DocumentReviewStatus @default(DRAFT)
+  approvedById       String?
+  approvedBy         User?                @relation("ApprovedAnalyses", fields: [approvedById], references: [id])
+  approvedAt         DateTime?
+  createdAt          DateTime             @default(now())
+}
+
+model Questionnaire {
+  id          String              @id @default(cuid())
+  leadId      String
+  lead        Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  title       String
+  content     String
+  answers     String?
+  status      QuestionnaireStatus @default(DRAFT)
+  completedAt DateTime?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model LeadActivity {
+  id          String           @id @default(cuid())
+  leadId      String
+  lead        Lead             @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  type        LeadActivityType
+  title       String
+  description String?
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+
+  @@index([leadId, createdAt])
+}
+
+model GmailSyncState {
+  id           String    @id @default("default")
+  refreshToken String?
+  email        String?
+  lastSyncedAt DateTime?
+  updatedAt    DateTime  @updatedAt
+}
+
+enum PipelineStage {
+  LEAD
+  CONTACT
+  CLIENT
+  ARCHIVED
+}
+
+enum LeadArchiveOutcome {
+  LOST
+  SPAM
+}
+
+enum ClientEngagementStage {
+  PROPOSAL
+  WON
+  LOST
+  CLOSED
+}
+
+enum AiJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum AiJobType {
+  LEAD_RESEARCH
+  LEAD_FOLLOW_UP
+  LEAD_ANALYSIS
+  LEAD_QUESTIONNAIRE
+  CLIENT_FOLLOW_UP
+  CLIENT_ANALYSIS
+  CLIENT_SCOPING_BRIEF
+  CLIENT_PROPOSAL
+  CLIENT_WORK_PLAN
+  CLIENT_REPORTING_SUMMARY
+  CLIENT_ADMIN_PACK
+  MEETING_ANALYSIS
+  COMPANY_INTELLIGENCE_SCAN
+
+}
+
+model AiJob {
+  id          String      @id @default(cuid())
+  type        AiJobType
+  status      AiJobStatus @default(QUEUED)
+  entityId    String
+  payload     Json?
+  result      Json?
+  error       String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  usageEvents AiUsageEvent[]
+
+  @@index([status, createdAt])
+  @@index([entityId, type])
+}
+
+model AiUsageEvent {
+  id                   String     @id @default(cuid())
+  aiJobId              String?
+  aiJob                AiJob?     @relation(fields: [aiJobId], references: [id], onDelete: SetNull)
+  jobType              AiJobType?
+  entityId             String?
+  model                String
+  inputTokens          Int
+  outputTokens         Int
+  cacheReadTokens      Int        @default(0)
+  cacheWriteTokens     Int        @default(0)
+  costUsd              Decimal    @db.Decimal(12, 6)
+  createdAt            DateTime   @default(now())
+
+  @@index([createdAt])
+  @@index([aiJobId])
+}
+
+enum WatchCadence {
+  DAILY
+  WEEKLY
+}
+
+enum BusinessEventCategory {
+  COMMERCIAL
+  ORGANIZATIONAL
+  DIGITAL_PRESENCE
+  COMPETITIVE
+  TECHNICAL
+}
+
+enum BusinessEventType {
+  WEBSITE_CHANGED
+  PRICING_CHANGED
+  PRODUCT_LAUNCH
+  FUNDING
+  ACQUISITION
+  PARTNERSHIP
+  EXPANSION
+  EXEC_CHANGE
+  COMPETITOR_MOVE
+  TECH_STACK_CHANGED
+  OTHER
+}
+
+enum InsightSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum InsightUrgency {
+  LATER
+  THIS_WEEK
+  TODAY
+}
+
+enum BusinessImpact {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum InsightStatus {
+  NEW
+  ACKNOWLEDGED
+  ACTED
+  DISMISSED
+}
+
+enum OpportunityActionType {
+  REVIEW_PROPOSAL
+  SCHEDULE_OUTREACH
+  UPDATE_STAKEHOLDERS
+  STRATEGY_NOTE
+  REVIEW_POSITIONING
+  COMPETITIVE_BRIEF
+  NONE
+}
+
+model CompanyWatch {
+  id               String       @id @default(cuid())
+  leadId           String?      @unique
+  lead             Lead?        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  clientId         String?      @unique
+  client           Client?      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  enabled          Boolean      @default(true)
+  cadence          WatchCadence @default(DAILY)
+  scheduleHour     Int          @default(8)
+  scheduleMinute   Int          @default(0)
+  /** ISO weekday 1=Mon … 7=Sun; null when cadence is DAILY */
+  scheduleWeekday  Int?
+  timezone         String       @default("Asia/Tokyo")
+  nextRunAt        DateTime?
+  lastScannedAt    DateTime?
+  lastSnapshotHash String?
+  watchUrls        Json?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  events BusinessEvent[]
+
+  @@index([enabled, nextRunAt])
+  @@index([enabled, cadence, lastScannedAt])
+}
+
+model BusinessEvent {
+  id                   String                @id @default(cuid())
+  watchId              String
+  watch                CompanyWatch          @relation(fields: [watchId], references: [id], onDelete: Cascade)
+  leadId               String?
+  lead                 Lead?                 @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  clientId             String?
+  client               Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  category             BusinessEventCategory
+  type                 BusinessEventType
+  title                String
+  summary              String
+  sourceUrl            String?
+  evidence             Json?
+  detectionConfidence  Float
+  detectedAt           DateTime              @default(now())
+  dedupeKey            String
+
+  insight OpportunityInsight?
+
+  @@unique([watchId, dedupeKey])
+  @@index([clientId, detectedAt])
+  @@index([leadId, detectedAt])
+  @@index([detectedAt])
+}
+
+model OpportunityInsight {
+  id                  String                @id @default(cuid())
+  eventId             String                @unique
+  event               BusinessEvent         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  whyItMatters        String
+  aiSummary           String
+  suggestedAction     String
+  actionType          OpportunityActionType
+  importance          Int
+  severity            InsightSeverity
+  urgency             InsightUrgency
+  businessImpact      BusinessImpact
+  judgmentConfidence  Float
+  status              InsightStatus         @default(NEW)
+  acknowledgedAt      DateTime?
+  acknowledgedById    String?
+  actedAt             DateTime?
+  dismissedAt         DateTime?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+
+  @@index([status, severity, createdAt])
+}
+
+model KnowledgeChatThread {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  messages  KnowledgeChatMessage[]
+
+  @@index([clientId, userId, updatedAt])
+}
+
+model KnowledgeChatMessage {
+  id        String              @id @default(cuid())
+  threadId  String
+  thread    KnowledgeChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  role      String
+  content   String
+  citations Json?
+  createdAt DateTime            @default(now())
+
+  @@index([threadId, createdAt])
+}

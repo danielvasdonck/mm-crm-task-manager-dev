@@ -1,0 +1,47 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Set secret env vars in the Render dashboard after linking the repo.
+
+databases:
+  - name: mm-crm-db
+    plan: free
+    databaseName: mm_crm
+    user: crm
+
+services:
+  - type: web
+    name: mm-crm-api
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install --include=dev && pip3 install 'markitdown[docx]' && npm run build:deploy && npm run db:migrate:deploy
+    startCommand: npm run start:prod
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mm-crm-db
+          property: connectionString
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: FRONTEND_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AI_MODEL
+        value: claude-sonnet-4-6
+      - key: GMAIL_QUERY
+        value: label:Leads
+      - key: GMAIL_SYNC_MAX
+        value: "100"
+      - key: UPLOAD_DIR
+        value: uploads

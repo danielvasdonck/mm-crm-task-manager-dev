@@ -1,0 +1,231 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  cancelTask,
+  getMyTasks,
+  getTeamTasks,
+  updateTask,
+} from '../api/assigned-tasks';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  TASK_PRIORITY_LABELS,
+  TASK_STATUS_LABELS,
+  type AssignedTaskStatus,
+} from '../types/assigned-task';
+
+const STATUS_FILTERS: { value: '' | AssignedTaskStatus; label: string }[] = [
+  { value: '', label: 'Open' },
+  { value: 'TODO', label: 'To do' },
+  { value: 'IN_PROGRESS', label: 'In progress' },
+  { value: 'BLOCKED', label: 'Blocked' },
+  { value: 'DONE', label: 'Done' },
+];
+
+function statusBadgeClass(status: AssignedTaskStatus) {
+  switch (status) {
+    case 'DONE':
+      return 'bg-green-100 text-green-800';
+    case 'IN_PROGRESS':
+      return 'bg-blue-100 text-blue-800';
+    case 'BLOCKED':
+      return 'bg-amber-100 text-amber-800';
+    default:
+      return 'bg-stone-100 text-neutral-700';
+  }
+}
+
+function entityLink(task: {
+  entityType: string;
+  lead?: { id: string; companyName: string } | null;
+  client?: { id: string; name: string } | null;
+}) {
+  if (task.lead) {
+    return (
+      <Link to={`/leads/${task.lead.id}`} className="text-blue-600 hover:underline">
+        Lead: {task.lead.companyName}
+      </Link>
+    );
+  }
+  if (task.client) {
+    return (
+      <Link to={`/clients/${task.client.id}`} className="text-blue-600 hover:underline">
+        Client: {task.client.name}
+      </Link>
+    );
+  }
+  return <span className="text-mm-muted">{task.entityType}</span>;
+}
+
+export default function TasksPage() {
+  const { can, user } = useAuth();
+  const queryClient = useQueryClient();
+  const [view, setView] = useState<'mine' | 'team'>('mine');
+  const [statusFilter, setStatusFilter] = useState<'' | AssignedTaskStatus>('');
+
+  const showTeam = can('tasks:read_team');
+
+  const { data: tasks = [], isLoading, error } = useQuery({
+    queryKey: ['tasks', view, statusFilter],
+    queryFn: () =>
+      view === 'team'
+        ? getTeamTasks(statusFilter || undefined)
+        : getMyTasks(statusFilter || undefined),
+    enabled: can('tasks:read'),
+  });
+
+  const updateMut = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: Parameters<typeof updateTask>[1] }) =>
+      updateTask(id, data),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['tasks'] }),
+  });
+
+  const cancelMut = useMutation({
+    mutationFn: cancelTask,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['tasks'] }),
+  });
+
+  const canUpdateStatus = (task: { assigneeId: string }) =>
+    task.assigneeId === user?.id || can('tasks:manage');
+
+  if (!can('tasks:read')) {
+    return <p className="text-sm text-red-600">You do not have access to tasks.</p>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold text-mm-text">Tasks</h1>
+        <p className="mt-1 text-sm text-mm-muted">
+          Work assigned to you and your team. My first local UI edit is live.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-lg border border-mm-border bg-mm-surface p-1">
+          <button
+            type="button"
+            onClick={() => setView('mine')}
+            className={`rounded-md px-3 py-1.5 text-sm ${
+              view === 'mine' ? 'bg-mm-bg font-medium text-mm-text' : 'text-mm-muted'
+            }`}
+          >
+            My tasks
+          </button>
+          {showTeam && (
+            <button
+              type="button"
+              onClick={() => setView('team')}
+              className={`rounded-md px-3 py-1.5 text-sm ${
+                view === 'team' ? 'bg-mm-bg font-medium text-mm-text' : 'text-mm-muted'
+              }`}
+            >
+              Team
+            </button>
+          )}
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as '' | AssignedTaskStatus)}
+          className="rounded-md border border-mm-border bg-mm-surface px-3 py-2 text-sm"
+        >
+          {STATUS_FILTERS.map((f) => (
+            <option key={f.label} value={f.value}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {isLoading ? (
+        <p className="text-sm text-mm-muted">Loading tasks…</p>
+      ) : error ? (
+        <p className="text-sm text-red-600">Failed to load tasks.</p>
+      ) : tasks.length === 0 ? (
+        <p className="text-sm text-mm-muted">No tasks found.</p>
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-mm-border bg-mm-surface">
+          <table className="min-w-full text-sm">
+            <thead className="border-b border-mm-border bg-mm-bg text-left text-mm-muted">
+              <tr>
+                <th className="px-4 py-3 font-medium">Task</th>
+                <th className="px-4 py-3 font-medium">Related to</th>
+                {view === 'team' && <th className="px-4 py-3 font-medium">Assignee</th>}
+                <th className="px-4 py-3 font-medium">Due</th>
+                <th className="px-4 py-3 font-medium">Priority</th>
+                <th className="px-4 py-3 font-medium">Status</th>
+                <th className="px-4 py-3 font-medium" />
+              </tr>
+            </thead>
+            <tbody>
+              {tasks.map((task) => (
+                <tr key={task.id} className="border-b border-mm-border last:border-0">
+                  <td className="px-4 py-3">
+                    <p className="font-medium text-mm-text">{task.title}</p>
+                    {task.description && (
+                      <p className="mt-0.5 text-xs text-mm-muted line-clamp-2">
+                        {task.description}
+                      </p>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">{entityLink(task)}</td>
+                  {view === 'team' && (
+                    <td className="px-4 py-3 text-mm-text">{task.assignee.name}</td>
+                  )}
+                  <td className="px-4 py-3 text-mm-muted">
+                    {task.dueDate
+                      ? new Date(task.dueDate).toLocaleDateString()
+                      : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-mm-muted">
+                    {TASK_PRIORITY_LABELS[task.priority]}
+                  </td>
+                  <td className="px-4 py-3">
+                    {canUpdateStatus(task) &&
+                    task.status !== 'DONE' &&
+                    task.status !== 'CANCELLED' ? (
+                      <select
+                        value={task.status}
+                        disabled={updateMut.isPending}
+                        onChange={(e) =>
+                          updateMut.mutate({
+                            id: task.id,
+                            data: { status: e.target.value as AssignedTaskStatus },
+                          })
+                        }
+                        className="rounded border border-mm-border bg-mm-surface px-2 py-1 text-xs"
+                      >
+                        <option value="TODO">To do</option>
+                        <option value="IN_PROGRESS">In progress</option>
+                        <option value="BLOCKED">Blocked</option>
+                        <option value="DONE">Done</option>
+                      </select>
+                    ) : (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass(task.status)}`}
+                      >
+                        {TASK_STATUS_LABELS[task.status]}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    {can('tasks:manage') && task.status !== 'DONE' && (
+                      <button
+                        type="button"
+                        onClick={() => cancelMut.mutate(task.id)}
+                        className="text-xs font-medium text-red-600 hover:underline"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

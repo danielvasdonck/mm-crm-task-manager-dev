@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-mm-bg: #fafaf9;
+  --color-mm-surface: #ffffff;
+  --color-mm-text: #0a0a0a;
+  --color-mm-muted: #737373;
+  --color-mm-border: #e7e5e4;
+  --color-mm-sidebar: #0a0a0a;
+  --color-mm-accent: #0a0a0a;
+}
+
+#root {
+  min-height: 100svh;
+  width: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--color-mm-bg);
+  color: var(--color-mm-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@layer base {
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
+}

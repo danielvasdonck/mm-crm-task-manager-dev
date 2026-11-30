@@ -1,0 +1,34 @@
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import * as fs from 'fs/promises';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  const uploadDir = process.env.UPLOAD_DIR ?? 'uploads';
+  await fs.mkdir(uploadDir, { recursive: true });
+
+  const app = await NestFactory.create(AppModule);
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
+
+  app.setGlobalPrefix('api/v1');
+
+  const frontendUrl = process.env.FRONTEND_URL?.trim();
+  app.enableCors({
+    origin: frontendUrl
+      ? frontendUrl.split(',').map((url) => url.trim())
+      : true,
+    credentials: true,
+  });
+
+  const port = process.env.PORT ?? 3000;
+  await app.listen(port);
+  console.log(`API listening on port ${port}`);
+}
+bootstrap();

@@ -1,6 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { UserRound, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from '@ui-sdk/react/segmented-control';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
+import { TaskListsBoard } from '../components/tasks/TaskListsBoard';
 import {
   cancelTask,
   getMyTasks,
@@ -60,6 +68,7 @@ function entityLink(task: {
 export default function TasksPage() {
   const { can, user } = useAuth();
   const queryClient = useQueryClient();
+  const [pageView, setPageView] = useState<'lists' | 'assigned'>('lists');
   const [view, setView] = useState<'mine' | 'team'>('mine');
   const [statusFilter, setStatusFilter] = useState<'' | AssignedTaskStatus>('');
 
@@ -71,7 +80,7 @@ export default function TasksPage() {
       view === 'team'
         ? getTeamTasks(statusFilter || undefined)
         : getMyTasks(statusFilter || undefined),
-    enabled: can('tasks:read'),
+    enabled: can('tasks:read') && pageView === 'assigned',
   });
 
   const updateMut = useMutation({
@@ -101,51 +110,90 @@ export default function TasksPage() {
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="inline-flex rounded-lg border border-mm-border bg-mm-surface p-1">
-          <button
-            type="button"
-            onClick={() => setView('mine')}
-            className={`rounded-md px-3 py-1.5 text-sm ${
-              view === 'mine' ? 'bg-mm-bg font-medium text-mm-text' : 'text-mm-muted'
-            }`}
-          >
-            My tasks
-          </button>
-          {showTeam && (
-            <button
-              type="button"
-              onClick={() => setView('team')}
-              className={`rounded-md px-3 py-1.5 text-sm ${
-                view === 'team' ? 'bg-mm-bg font-medium text-mm-text' : 'text-mm-muted'
-              }`}
-            >
-              Team
-            </button>
-          )}
-        </div>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as '' | AssignedTaskStatus)}
-          className="rounded-md border border-mm-border bg-mm-surface px-3 py-2 text-sm"
+      <Tabs
+        value={pageView}
+        onValueChange={(nextView) => {
+          if (nextView === 'lists' || nextView === 'assigned') {
+            setPageView(nextView);
+          }
+        }}
+        className="space-y-5"
+      >
+        <TabsList
+          aria-label="Task views"
+          className="inline-flex items-center gap-1 rounded-lg border border-mm-border bg-mm-surface p-1"
         >
-          {STATUS_FILTERS.map((f) => (
-            <option key={f.label} value={f.value}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-      </div>
+          <TabsTab
+            value="lists"
+            className="rounded-md px-3 py-1.5 text-sm text-mm-muted data-[selected]:bg-mm-bg data-[selected]:font-medium data-[selected]:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+          >
+            Task lists
+          </TabsTab>
+          <TabsTab
+            value="assigned"
+            className="rounded-md px-3 py-1.5 text-sm text-mm-muted data-[selected]:bg-mm-bg data-[selected]:font-medium data-[selected]:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+          >
+            Assigned tasks
+          </TabsTab>
+        </TabsList>
 
-      {isLoading ? (
-        <p className="text-sm text-mm-muted">Loading tasks…</p>
-      ) : error ? (
-        <p className="text-sm text-red-600">Failed to load tasks.</p>
-      ) : tasks.length === 0 ? (
-        <p className="text-sm text-mm-muted">No tasks found.</p>
-      ) : (
-        <div className="overflow-hidden rounded-xl border border-mm-border bg-mm-surface">
+        <TabsPanel value="lists">
+          <TaskListsBoard userId={user?.id ?? 'anonymous'} key={user?.id ?? 'anonymous'} />
+        </TabsPanel>
+
+        <TabsPanel value="assigned" className="space-y-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <SegmentedControl
+              aria-label="Task view"
+              value={view}
+              onValueChange={(nextView) => {
+                if (nextView === 'mine' || nextView === 'team') {
+                  setView(nextView);
+                }
+              }}
+              className="relative inline-flex w-fit items-center rounded-lg border border-mm-border bg-mm-surface p-1"
+            >
+              <SegmentedControlIndicator className="rounded-md bg-mm-bg shadow-sm" />
+              <SegmentedControlItem
+                value="mine"
+                className="relative inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm text-mm-muted transition-colors data-[checked]:font-medium data-[checked]:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+              >
+                <UserRound size={16} aria-hidden="true" />
+                My tasks
+              </SegmentedControlItem>
+              {showTeam && (
+                <SegmentedControlItem
+                  value="team"
+                  className="relative inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm text-mm-muted transition-colors data-[checked]:font-medium data-[checked]:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                >
+                  <UsersRound size={16} aria-hidden="true" />
+                  Team
+                </SegmentedControlItem>
+              )}
+            </SegmentedControl>
+
+            <select
+              aria-label="Filter tasks by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as '' | AssignedTaskStatus)}
+              className="rounded-md border border-mm-border bg-mm-surface px-3 py-2 text-sm"
+            >
+              {STATUS_FILTERS.map((f) => (
+                <option key={f.label} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {isLoading ? (
+            <p className="text-sm text-mm-muted">Loading tasks…</p>
+          ) : error ? (
+            <p className="text-sm text-red-600">Failed to load tasks.</p>
+          ) : tasks.length === 0 ? (
+            <p className="text-sm text-mm-muted">No tasks found.</p>
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-mm-border bg-mm-surface">
           <table className="min-w-full text-sm">
             <thead className="border-b border-mm-border bg-mm-bg text-left text-mm-muted">
               <tr>
@@ -224,8 +272,10 @@ export default function TasksPage() {
               ))}
             </tbody>
           </table>
-        </div>
-      )}
+            </div>
+          )}
+        </TabsPanel>
+      </Tabs>
     </div>
   );
 }

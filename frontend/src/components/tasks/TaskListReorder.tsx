@@ -29,6 +29,7 @@ const taskListReorder = definePrimitive({
   sync: (options) => (options.value === undefined ? {} : { value: options.value }),
   api: (context) => {
     const change = createChange(context);
+    let clearDropDirectionHints: (() => void) | undefined;
     const reorder = createReorder(context, {
       slot: 'item',
       key: 'value',
@@ -38,7 +39,75 @@ const taskListReorder = definePrimitive({
       set: (value, details) => change('value', value, details),
     });
 
-    return { reorder };
+    context.onDestroy(() => clearDropDirectionHints?.());
+
+    function pointerdown(event: PointerEvent, key: string) {
+      const root = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-task-list-reorder-root]',
+      );
+
+      if (event.button !== 0 || event.defaultPrevented || !root) {
+        reorder.pointerdown(event, key);
+        return;
+      }
+
+      clearDropDirectionHints?.();
+      const doc = root.ownerDocument;
+      let lastX = event.clientX;
+      let active = true;
+
+      function clear() {
+        if (!active) return;
+        active = false;
+        doc.removeEventListener('pointermove', onPointerMove, true);
+        doc.removeEventListener('pointerup', onPointerEnd, true);
+        doc.removeEventListener('pointercancel', onPointerEnd, true);
+        doc.removeEventListener('keydown', onKeyDown, true);
+        root
+          .querySelectorAll<HTMLElement>('[data-task-list-reorder-item]')
+          .forEach((item) => item.removeAttribute('data-drop-direction'));
+        if (clearDropDirectionHints === clear) clearDropDirectionHints = undefined;
+      }
+
+      function deferClear() {
+        doc.defaultView?.setTimeout(clear, 0);
+      }
+
+      function onPointerMove(moveEvent: PointerEvent) {
+        if (!active || moveEvent.pointerId !== event.pointerId) return;
+        const deltaX = moveEvent.clientX - lastX;
+        lastX = moveEvent.clientX;
+        if (Math.abs(deltaX) < 1) return;
+
+        const direction = deltaX > 0 ? 'right' : 'left';
+        root
+          .querySelectorAll<HTMLElement>('[data-task-list-reorder-item]')
+          .forEach((item) => {
+            if (item.dataset.reorderKey === key) {
+              item.removeAttribute('data-drop-direction');
+            } else {
+              item.dataset.dropDirection = direction;
+            }
+          });
+      }
+
+      function onPointerEnd(endEvent: PointerEvent) {
+        if (endEvent.pointerId === event.pointerId) deferClear();
+      }
+
+      function onKeyDown(keyEvent: KeyboardEvent) {
+        if (keyEvent.key === 'Escape') deferClear();
+      }
+
+      clearDropDirectionHints = clear;
+      doc.addEventListener('pointermove', onPointerMove, true);
+      doc.addEventListener('pointerup', onPointerEnd, true);
+      doc.addEventListener('pointercancel', onPointerEnd, true);
+      doc.addEventListener('keydown', onKeyDown, true);
+      reorder.pointerdown(event, key);
+    }
+
+    return { reorder, pointerdown };
   },
   slots: (slot) => ({
     root: slot<{}, { order: string[] }>({
@@ -46,6 +115,7 @@ const taskListReorder = definePrimitive({
       attrs: () => ({
         'aria-label': 'My task lists',
         'aria-describedby': 'task-list-reorder-help',
+        'data-task-list-reorder-root': '',
       }),
     }),
     item: slot<{ value: string }>({
@@ -53,6 +123,8 @@ const taskListReorder = definePrimitive({
       attrs: (state, part) => ({
         'data-grabbed': part.api.reorder.dragging(state, part.key) ? '' : undefined,
         'data-moving': part.api.reorder.moving(state, part.key) ? '' : undefined,
+        'data-task-list-reorder-item': '',
+        'data-reorder-key': part.key,
       }),
       bind: (el, part) => part.api.reorder.bind(el, part),
     }),
@@ -63,7 +135,7 @@ const taskListReorder = definePrimitive({
         'data-grabbed': part.api.reorder.dragging(state, part.key) ? '' : undefined,
       }),
       on: {
-        pointerdown: (event, { api, key }) => api.reorder.pointerdown(event, key),
+        pointerdown: (event, { api, key }) => api.pointerdown(event, key),
         keydown: (event, { api, key }) => api.reorder.keydown(event, key),
       },
     }),

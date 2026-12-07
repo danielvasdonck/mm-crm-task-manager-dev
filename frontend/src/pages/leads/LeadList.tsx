@@ -168,6 +168,12 @@ export default function LeadsList() {
             >
               {syncMutation.isPending ? 'Syncing…' : 'Sync Gmail'}
             </button>
+            <a
+              href={getGmailAuthUrl()}
+              className="rounded-lg border border-mm-border bg-white px-4 py-2 text-sm font-medium text-mm-text hover:bg-mm-bg"
+            >
+              Enable Drive previews
+            </a>
           </>
         ) : (
           <a

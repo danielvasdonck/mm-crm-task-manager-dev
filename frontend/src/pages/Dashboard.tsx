@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { getTeamWorkload } from '../api/assigned-tasks';
 import { getClients } from '../api/clients';
 import { getLeads } from '../api/leads';
-import { getGmailStatus, syncGmail } from '../api/gmail';
+import { getGmailAuthUrl, getGmailStatus, syncGmail } from '../api/gmail';
 import { getPlaybookQueue } from '../api/playbook';
 import { getReviewQueue } from '../api/orchestrator';
 import { getMorningBrief } from '../api/intelligence';
@@ -419,14 +419,22 @@ export default function Dashboard() {
             : 'Connect Gmail to sync labeled leads'}
         </p>
         {gmailStatus?.connected && (
-          <button
-            type="button"
-            onClick={() => syncMutation.mutate()}
-            disabled={syncMutation.isPending}
-            className="mt-4 rounded-lg bg-mm-text px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
-          >
-            {syncMutation.isPending ? 'Syncing…' : 'Sync now'}
-          </button>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => syncMutation.mutate()}
+              disabled={syncMutation.isPending}
+              className="rounded-lg bg-mm-text px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+            >
+              {syncMutation.isPending ? 'Syncing…' : 'Sync now'}
+            </button>
+            <a
+              href={getGmailAuthUrl()}
+              className="rounded-lg border border-mm-border bg-white px-4 py-2 text-sm font-medium text-mm-text hover:bg-mm-bg"
+            >
+              Enable Drive previews
+            </a>
+          </div>
         )}
         {syncMutation.isSuccess && syncMutation.data && (
           <GmailSyncFeedback result={syncMutation.data} className="mt-3" />

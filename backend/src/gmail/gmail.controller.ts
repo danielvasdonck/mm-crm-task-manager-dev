@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Param,
   Post,
   Query,
   Res,
@@ -51,5 +52,20 @@ export class GmailController {
   @RequirePermissions(Permission.GMAIL_MANAGE)
   sync() {
     return this.syncService.sync();
+  }
+
+  @Get('drive-preview/:fileId')
+  @RequirePermissions(Permission.GMAIL_MANAGE)
+  drivePreview(
+    @Param('fileId') fileId: string,
+    @Query('resourceKey') resourceKey?: string,
+  ) {
+    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(fileId)) {
+      throw new BadRequestException('Invalid Google Drive file ID');
+    }
+    if (resourceKey && !/^[a-zA-Z0-9_-]{1,256}$/.test(resourceKey)) {
+      throw new BadRequestException('Invalid Google Drive resource key');
+    }
+    return this.gmailService.getDriveFilePreview(fileId, resourceKey);
   }
 }

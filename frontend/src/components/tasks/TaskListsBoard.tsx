@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Check, ChevronLeft, ChevronRight, Copy, GripVertical, Plus, Settings2, Trash2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, GripVertical, Info, Plus, Settings2, Trash2, X } from 'lucide-react';
 import { getAssignableUsers } from '../../api/assigned-tasks';
 import type { AuthUser } from '../../api/auth';
 import { useAuth } from '../../contexts/AuthContext';
@@ -47,6 +47,7 @@ type TaskColor = 'stone' | 'blue' | 'violet' | 'amber' | 'emerald' | 'rose';
 type TaskActivityLabel = {
   title: string;
   color: TaskColor;
+  customColor?: string;
 };
 
 type TaskActivity = {
@@ -112,6 +113,21 @@ function isTaskColor(value: unknown): value is TaskColor {
   return TASK_COLOR_OPTIONS.some((option) => option.value === value);
 }
 
+function isHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+}
+
+function getContrastingTextColor(hexColor: string): string {
+  const channels = [1, 3, 5].map((offset) =>
+    Number.parseInt(hexColor.slice(offset, offset + 2), 16) / 255,
+  );
+  const [red, green, blue] = channels.map((channel) =>
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+  );
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  return luminance > 0.179 ? '#111827' : '#ffffff';
+}
+
 function isTaskActivityLabel(value: unknown): value is TaskActivityLabel {
   return (
     typeof value === 'object' &&
@@ -119,7 +135,8 @@ function isTaskActivityLabel(value: unknown): value is TaskActivityLabel {
     'title' in value &&
     typeof value.title === 'string' &&
     'color' in value &&
-    isTaskColor(value.color)
+    isTaskColor(value.color) &&
+    (!('customColor' in value) || value.customColor === undefined || isHexColor(value.customColor))
   );
 }
 
@@ -328,6 +345,7 @@ function TaskListCard({
   onActivityDeadlineDateChange,
   onActivityDeadlineTimeChange,
   onActivityLabelColorChange,
+  onActivityCustomLabelColorChange,
   onColorChange,
   onDuplicate,
   onDelete,
@@ -353,6 +371,7 @@ function TaskListCard({
   onActivityDeadlineDateChange: (listId: string, activityId: string, date: string) => void;
   onActivityDeadlineTimeChange: (listId: string, activityId: string, time: string) => void;
   onActivityLabelColorChange: (listId: string, activityId: string, color: TaskColor) => void;
+  onActivityCustomLabelColorChange: (listId: string, activityId: string, color: string) => void;
   onColorChange: (listId: string, color: TaskColor) => void;
   onDuplicate: (listId: string) => void;
   onDelete: (listId: string) => void;
@@ -361,6 +380,65 @@ function TaskListCard({
   isLoadingAssignableUsers: boolean;
   isAssignableUsersError: boolean;
 }) {
+  const taskPanelRef = useRef<HTMLElement | null>(null);
+  const taskPanelAnimationRef = useRef<Animation | null>(null);
+  const taskPanelLeftRef = useRef<number | null>(null);
+  const taskPanelWasGrabbedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const panel = taskPanelRef.current;
+    if (!panel) return;
+
+    taskPanelAnimationRef.current?.cancel();
+    taskPanelAnimationRef.current = null;
+
+    const isGrabbed = Boolean(panel.closest('.task-list-reorder-item[data-grabbed]'));
+    const nextLeft = panel.getBoundingClientRect().left;
+    const previousLeft = taskPanelLeftRef.current;
+    const movedBy = previousLeft === null ? 0 : previousLeft - nextLeft;
+
+    if (
+      !isGrabbed &&
+      !taskPanelWasGrabbedRef.current &&
+      Math.abs(movedBy) > 1 &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      taskPanelAnimationRef.current = panel.animate(
+        [
+          { transform: `translateX(${movedBy}px)` },
+          { transform: 'translateX(0)' },
+        ],
+        {
+          duration: 240,
+          easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)',
+        },
+      );
+      taskPanelAnimationRef.current.onfinish = () => {
+        taskPanelAnimationRef.current = null;
+      };
+      taskPanelAnimationRef.current.oncancel = () => {
+        taskPanelAnimationRef.current = null;
+      };
+    }
+
+    taskPanelLeftRef.current = nextLeft;
+    taskPanelWasGrabbedRef.current = isGrabbed;
+
+    return () => {
+      taskPanelLeftRef.current = panel.getBoundingClientRect().left;
+      taskPanelWasGrabbedRef.current = Boolean(
+        panel.closest('.task-list-reorder-item[data-grabbed]'),
+      );
+    };
+  });
+
+  useEffect(
+    () => () => {
+      taskPanelAnimationRef.current?.cancel();
+    },
+    [],
+  );
+
   const [isAddingActivity, setIsAddingActivity] = useState(false);
   const [activityTitle, setActivityTitle] = useState('');
   const [showStartDateByActivity, setShowStartDateByActivity] = useState<Record<string, boolean>>({});
@@ -376,7 +454,10 @@ function TaskListCard({
   }
 
   return (
-    <article className="w-full overflow-hidden rounded-xl border border-mm-border bg-mm-surface shadow-sm">
+    <article
+      ref={taskPanelRef}
+      className="h-full w-full overflow-hidden rounded-xl border border-mm-border bg-mm-surface shadow-sm"
+    >
       <TaskListReorderHandle
         value={list.id}
         aria-label={`Reorder ${list.title || `task ${index + 1}`}`}
@@ -467,7 +548,7 @@ function TaskListCard({
 
               <AlertDialog>
                 <AlertDialogTrigger
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
                 >
                   <Trash2 size={15} aria-hidden="true" />
                   Delete task
@@ -513,6 +594,16 @@ function TaskListCard({
               const labelColor = isTaskColor(activity.label?.color)
                 ? activity.label.color
                 : 'blue';
+              const customLabelColor = isHexColor(activity.label?.customColor)
+                ? activity.label.customColor
+                : undefined;
+              const customLabelStyle = customLabelColor
+                ? {
+                    backgroundColor: customLabelColor,
+                    borderLeftColor: customLabelColor,
+                    color: getContrastingTextColor(customLabelColor),
+                  }
+                : undefined;
               const activityAssigneeIds =
                 activity.assigneeIds ?? (activity.assigneeId ? [activity.assigneeId] : []);
               const showStartDate =
@@ -525,14 +616,14 @@ function TaskListCard({
                 <TaskActivityTransferItem
                   key={activity.id}
                   value={activity.id}
-                  className={`task-activity-transfer-item relative flex items-start gap-2 rounded-lg border border-mm-border bg-mm-bg px-3 pt-3 ${activity.completed ? 'pb-7 ring-2 ring-emerald-700' : 'pb-3'}`}
+                  className={`task-activity-transfer-item relative flex items-start gap-2 rounded-lg border border-mm-border bg-mm-bg px-3 pt-3 ${activity.completed ? 'pb-7 ring-2 ring-emerald-600' : 'pb-3'}`}
                 >
                   <TaskActivityTransferHandle
                     value={activity.id}
                     aria-label={`Move ${activity.title || `activity ${activityIndex + 1}`}`}
                     aria-describedby="task-activity-transfer-help"
                     title="Drag to reorder or move to another task"
-                    className="mt-0.5 inline-flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-mm-muted hover:bg-white hover:text-mm-text active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                    className="-mt-0.5 inline-flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-mm-muted hover:bg-white hover:text-mm-text active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
                   >
                     <GripVertical size={15} aria-hidden="true" />
                   </TaskActivityTransferHandle>
@@ -553,6 +644,7 @@ function TaskListCard({
                     {activity.label?.title.trim() && (
                       <div
                         className={`w-full break-words rounded-sm border-l-4 px-2 py-1 text-xs font-medium text-mm-text ${TASK_LABEL_STYLES[labelColor]}`}
+                        style={customLabelStyle}
                       >
                         {activity.label.title}
                       </div>
@@ -596,12 +688,12 @@ function TaskListCard({
                   <Dialog>
                     <DialogTrigger
                       aria-label={`Open settings for activity ${activityIndex + 1} in task ${index + 1}`}
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-mm-accent text-white transition-colors hover:bg-neutral-700 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                      className="-mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-mm-accent text-white transition-colors hover:bg-neutral-700 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
                     >
-                      <Settings2 size={15} aria-hidden="true" />
+                      <Info size={15} aria-hidden="true" />
                     </DialogTrigger>
                     <DialogBackdrop />
-                    <DialogContent className="max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-4xl space-y-5 overflow-y-auto rounded-xl border border-mm-border bg-mm-surface p-5 shadow-xl">
+                    <DialogContent className="max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-6xl space-y-5 overflow-y-auto rounded-xl border border-mm-border bg-mm-surface p-5 shadow-xl">
                       <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1">
                           <DialogTitle className="text-lg font-semibold text-mm-text">
@@ -616,7 +708,7 @@ function TaskListCard({
                         </DialogClose>
                       </div>
 
-                      <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+                      <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
                         <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
                           <h3 className="text-sm font-semibold text-mm-text">Activity details</h3>
                       <Field className="gap-1.5">
@@ -658,7 +750,7 @@ function TaskListCard({
 
                       <Field className="gap-1.5">
                         <FieldLabel className="text-sm font-medium text-mm-text">
-                          Label text
+                          Client
                         </FieldLabel>
                         <Input
                           value={activity.label?.title ?? ''}
@@ -667,6 +759,7 @@ function TaskListCard({
                           }
                           placeholder="e.g. Acme Ltd."
                           className={`h-6 w-full rounded-sm border-0 border-l-4 px-2 py-1 text-xs font-medium text-mm-text placeholder:text-mm-muted caret-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${TASK_LABEL_STYLES[labelColor]}`}
+                          style={customLabelStyle}
                         />
                       </Field>
 
@@ -674,7 +767,7 @@ function TaskListCard({
                         <legend className="text-sm font-medium text-mm-text">Label color</legend>
                         <div className="grid grid-cols-3 gap-2">
                           {TASK_COLOR_OPTIONS.map((option) => {
-                            const selected = labelColor === option.value;
+                            const selected = !customLabelColor && labelColor === option.value;
                             return (
                               <Button
                                 key={option.value}
@@ -698,28 +791,41 @@ function TaskListCard({
                             );
                           })}
                         </div>
-                      </fieldset>
-
-                      <Field className="gap-1.5">
-                        <FieldLabel className="text-sm font-medium text-mm-text">
-                          Optional description
-                        </FieldLabel>
-                        <Suspense
-                          fallback={
-                            <div className="min-h-20 rounded-md border border-mm-border bg-white px-3 py-2 text-sm text-mm-muted">
-                              Loading description tools…
-                            </div>
-                          }
-                        >
-                          <ActivityDescriptionEditor
-                            value={activity.descriptionHtml}
-                            legacyText={activity.description}
-                            onValueChange={(descriptionHtml) =>
-                              onActivityDescriptionChange(list.id, activity.id, descriptionHtml)
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            aria-label="Choose a custom label colour"
+                            aria-pressed={Boolean(customLabelColor)}
+                            onClick={(event) => {
+                              const picker = event.currentTarget.nextElementSibling;
+                              if (picker instanceof HTMLInputElement) picker.click();
+                            }}
+                            className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none hover:bg-mm-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${customLabelColor ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white'}`}
+                          >
+                            <span
+                              className="size-3 rounded-full border border-mm-border"
+                              style={{ backgroundColor: customLabelColor ?? '#ffffff' }}
+                              aria-hidden="true"
+                            />
+                            Custom colour
+                            {customLabelColor && <Check size={15} aria-hidden="true" />}
+                          </Button>
+                          <input
+                            type="color"
+                            aria-label="Custom label colour"
+                            value={customLabelColor ?? '#3b82f6'}
+                            onChange={(event) =>
+                              onActivityCustomLabelColorChange(
+                                list.id,
+                                activity.id,
+                                event.currentTarget.value,
+                              )
                             }
+                            tabIndex={-1}
+                            className="sr-only"
                           />
-                        </Suspense>
-                      </Field>
+                        </div>
+                      </fieldset>
 
                         </section>
                         <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
@@ -948,7 +1054,7 @@ function TaskListCard({
 
                       <div className="border-t border-mm-border pt-4">
                         <AlertDialog>
-                          <AlertDialogTrigger className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
+                        <AlertDialogTrigger className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
                             <Trash2 size={15} aria-hidden="true" />
                             Delete activity
                           </AlertDialogTrigger>
@@ -979,11 +1085,32 @@ function TaskListCard({
                         </AlertDialog>
                       </div>
                         </section>
+                        <section className="relative min-h-[24rem] rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm lg:min-h-0">
+                          <h3 className="text-sm font-semibold text-mm-text">Description</h3>
+                          <Field className="absolute inset-x-4 bottom-4 top-[3.25rem] flex min-h-0 flex-col gap-1.5">
+                            <FieldLabel className="sr-only">Description</FieldLabel>
+                            <Suspense
+                              fallback={
+                                <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-mm-border bg-white px-3 py-2 text-sm text-mm-muted">
+                                  Loading description tools…
+                                </div>
+                              }
+                            >
+                              <ActivityDescriptionEditor
+                                value={activity.descriptionHtml}
+                                legacyText={activity.description}
+                                onValueChange={(descriptionHtml) =>
+                                  onActivityDescriptionChange(list.id, activity.id, descriptionHtml)
+                                }
+                              />
+                            </Suspense>
+                          </Field>
+                        </section>
                       </div>
                     </DialogContent>
                   </Dialog>
                   {activity.completed && (
-                    <span className="absolute bottom-1 right-3 text-xs font-semibold leading-4 text-emerald-700">
+                    <span className="absolute bottom-1 right-3 text-xs font-semibold leading-4 text-emerald-600">
                       Finished
                     </span>
                   )}
@@ -1194,6 +1321,9 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       label: {
         title,
         color: isTaskColor(activity.label?.color) ? activity.label.color : 'blue',
+        customColor: isHexColor(activity.label?.customColor)
+          ? activity.label.customColor
+          : undefined,
       },
     }));
   }
@@ -1227,6 +1357,22 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     updateActivity(listId, activityId, (activity) => ({
       ...activity,
       label: { title: activity.label?.title ?? '', color },
+    }));
+  }
+
+  function updateActivityCustomLabelColor(
+    listId: string,
+    activityId: string,
+    customColor: string,
+  ) {
+    if (!isHexColor(customColor)) return;
+    updateActivity(listId, activityId, (activity) => ({
+      ...activity,
+      label: {
+        title: activity.label?.title ?? '',
+        color: isTaskColor(activity.label?.color) ? activity.label.color : 'blue',
+        customColor,
+      },
     }));
   }
 
@@ -1334,7 +1480,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
           className="contents"
         >
           {({ lists: activityOrders }) => (
-            <div className="flex items-stretch gap-2">
+            <div className="flex min-h-[65vh] items-stretch gap-2">
               <div className="flex w-8 shrink-0 items-center justify-center">
                 <button
                   type="button"
@@ -1356,7 +1502,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
               <div
                 ref={taskBoardScrollRef}
                 onScroll={updateTaskScrollIndicator}
-                className="min-w-0 flex-1 overflow-x-auto"
+                className="task-board-horizontal-scroll min-h-[65vh] min-w-0 flex-1 overflow-x-auto"
               >
         <TaskListReorderRoot
           value={lists.map((list) => list.id)}
@@ -1372,7 +1518,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
               });
             });
           }}
-          className="m-0 flex list-none items-start gap-4 p-0 pb-3"
+          className="m-0 flex min-h-[65vh] list-none items-stretch gap-4 p-0 pb-3"
         >
           {({ order }) =>
             order.map((listId, index) => {
@@ -1389,32 +1535,35 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                   value={list.id}
                   className="task-list-reorder-item"
                 >
-                  <TaskListCard
-                    list={list}
-                    activities={activities}
-                    index={index}
-                    currentDate={currentDate}
-                    onTitleChange={updateListTitle}
-                    onAddActivity={addActivity}
-                    onRemoveActivity={removeActivity}
-                    onActivityTitleChange={updateActivityTitle}
-                    onActivityDescriptionChange={updateActivityDescription}
-                    onActivityAssigneeChange={updateActivityAssignees}
-                    onActivityPriorityChange={updateActivityPriority}
-                    onActivityCompletionChange={updateActivityCompletion}
-                    onActivityLabelChange={updateActivityLabel}
-                    onActivityStartDateChange={updateActivityStartDate}
-                    onActivityDeadlineDateChange={updateActivityDeadlineDate}
-                    onActivityDeadlineTimeChange={updateActivityDeadlineTime}
-                    onActivityLabelColorChange={updateActivityLabelColor}
-                    onColorChange={updateListColor}
-                    onDuplicate={duplicateList}
-                    onDelete={deleteList}
-                    assignableUsers={assignableUsers}
-                    canAssignUsers={canAssignUsers}
-                    isLoadingAssignableUsers={isLoadingAssignableUsers}
-                    isAssignableUsersError={isAssignableUsersError}
-                  />
+                  <div className="task-list-reorder-position h-full w-full">
+                    <TaskListCard
+                      list={list}
+                      activities={activities}
+                      index={index}
+                      currentDate={currentDate}
+                      onTitleChange={updateListTitle}
+                      onAddActivity={addActivity}
+                      onRemoveActivity={removeActivity}
+                      onActivityTitleChange={updateActivityTitle}
+                      onActivityDescriptionChange={updateActivityDescription}
+                      onActivityAssigneeChange={updateActivityAssignees}
+                      onActivityPriorityChange={updateActivityPriority}
+                      onActivityCompletionChange={updateActivityCompletion}
+                      onActivityLabelChange={updateActivityLabel}
+                      onActivityStartDateChange={updateActivityStartDate}
+                      onActivityDeadlineDateChange={updateActivityDeadlineDate}
+                      onActivityDeadlineTimeChange={updateActivityDeadlineTime}
+                      onActivityLabelColorChange={updateActivityLabelColor}
+                      onActivityCustomLabelColorChange={updateActivityCustomLabelColor}
+                      onColorChange={updateListColor}
+                      onDuplicate={duplicateList}
+                      onDelete={deleteList}
+                      assignableUsers={assignableUsers}
+                      canAssignUsers={canAssignUsers}
+                      isLoadingAssignableUsers={isLoadingAssignableUsers}
+                      isAssignableUsersError={isAssignableUsersError}
+                    />
+                  </div>
                 </TaskListReorderItem>
               );
             })

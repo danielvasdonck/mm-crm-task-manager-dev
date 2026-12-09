@@ -467,10 +467,12 @@ export function ActivityDescriptionEditor({
   value,
   legacyText,
   onValueChange,
+  disabled = false,
 }: {
   value?: string;
   legacyText?: string;
   onValueChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const colorInputRef = useRef<HTMLInputElement>(null);
@@ -1080,6 +1082,7 @@ export function ActivityDescriptionEditor({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col gap-2">
       <Toolbar
+        inert={disabled}
         aria-label="Description formatting"
         className="flex w-full min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-md border border-mm-border bg-mm-bg p-1"
       >
@@ -1191,6 +1194,7 @@ export function ActivityDescriptionEditor({
       <input
         ref={colorInputRef}
         type="color"
+        disabled={disabled}
         aria-label="Text color"
         value={textColor}
         onChange={(event) => {
@@ -1203,7 +1207,7 @@ export function ActivityDescriptionEditor({
       />
       <div
         ref={editorRef}
-        contentEditable
+        contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
         aria-label="Description"
@@ -1219,6 +1223,7 @@ export function ActivityDescriptionEditor({
         onDrop={moveDraggedImage}
         onDragEnd={endDraggingImage}
         onClick={(event) => {
+          if (disabled) return;
           const target = event.target as HTMLElement;
           const image = target.closest('img');
           if (image && !image.closest('a[data-link-preview="true"]')) {
@@ -1235,7 +1240,7 @@ export function ActivityDescriptionEditor({
         }}
         className="activity-description-editor h-0 min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto rounded-md border border-mm-border bg-white px-3 py-2 text-sm leading-5 text-mm-text caret-mm-text focus:outline-none focus:ring-2 focus:ring-mm-accent"
       />
-      {editorRect && editorContainerRect && (selectedImage && imageSelectionRect || dropMarker) && (
+      {!disabled && editorRect && editorContainerRect && (selectedImage && imageSelectionRect || dropMarker) && (
         <div
           className="activity-image-selection-clip"
           style={{

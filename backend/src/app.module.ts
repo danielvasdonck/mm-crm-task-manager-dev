@@ -27,6 +27,7 @@ import { SalesAnalyticsModule } from './sales-analytics/sales-analytics.module';
 import { OrchestratorModule } from './orchestrator/orchestrator.module';
 import { IntelligenceModule } from './intelligence/intelligence.module';
 import { KnowledgeModule } from './knowledge/knowledge.module';
+import { TaskBoardModule } from './task-board/task-board.module';
 
 @Module({
   imports: [
@@ -47,6 +48,7 @@ import { KnowledgeModule } from './knowledge/knowledge.module';
     AiUsageModule,
     PlaybookModule,
     KnowledgeModule,
+    TaskBoardModule,
     SearchModule,
     UsersModule,
     AssignedTasksModule,

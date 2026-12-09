@@ -1,8 +1,15 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Copy, GripVertical, Info, Plus, Settings2, Trash2, X } from 'lucide-react';
 import { getAssignableUsers } from '../../api/assigned-tasks';
 import type { AuthUser } from '../../api/auth';
+import {
+  getTaskBoard,
+  replaceTaskBoard,
+  type TaskActivityPermission,
+  type TaskListPermission,
+  type TaskListAccess,
+} from '../../api/task-board';
 import { useAuth } from '../../contexts/AuthContext';
 const ActivityDescriptionEditor = lazy(() =>
   import('./ActivityDescriptionEditor').then((module) => ({
@@ -64,6 +71,9 @@ type TaskActivity = {
   deadlineTime?: string;
   priority?: boolean;
   completed?: boolean;
+  copySourceActivityId?: string;
+  access?: { canManageActivity: boolean };
+  permissions?: TaskActivityPermission[];
 };
 
 type CustomTaskList = {
@@ -71,6 +81,11 @@ type CustomTaskList = {
   title: string;
   activities: TaskActivity[];
   color?: TaskColor;
+  customColor?: string;
+  ownerId?: string;
+  permissions?: TaskListPermission[];
+  copySourceId?: string;
+  access?: TaskListAccess;
 };
 
 const TASK_COLOR_OPTIONS: { value: TaskColor; label: string; className: string }[] = [
@@ -296,11 +311,13 @@ function AutoGrowingTextarea({
   onValueChange,
   placeholder,
   className,
+  disabled = false,
 }: {
   value: string;
   onValueChange: (value: string) => void;
   placeholder: string;
   className: string;
+  disabled?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -322,8 +339,406 @@ function AutoGrowingTextarea({
       value={value}
       onChange={(event) => onValueChange(event.currentTarget.value)}
       placeholder={placeholder}
+      disabled={disabled}
       className={className}
     />
+  );
+}
+
+function ActivityDateStatusSettings({
+  activity,
+  showStartDate,
+  onShowStartDateChange,
+  onStartDateChange,
+  onDeadlineDateChange,
+  onDeadlineTimeChange,
+  onCompletionChange,
+}: {
+  activity: TaskActivity;
+  showStartDate: boolean;
+  onShowStartDateChange: (show: boolean) => void;
+  onStartDateChange: (date: string) => void;
+  onDeadlineDateChange: (date: string) => void;
+  onDeadlineTimeChange: (time: string) => void;
+  onCompletionChange: (completed: boolean) => void;
+}) {
+  return (
+    <section className="space-y-4 border-t border-mm-border pt-4">
+      <h3 className="text-sm font-semibold text-mm-text">Dates and status</h3>
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium text-mm-text">Activity dates</legend>
+        <p className="text-xs text-mm-muted">
+          Dates are optional and appear on the activity card when set.
+        </p>
+        {showStartDate ? (
+          <Field className="gap-1.5">
+            <FieldLabel className="text-sm font-medium text-mm-text">
+              Start date <span className="font-normal text-mm-muted">(optional)</span>
+            </FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                type="date"
+                value={activity.startDate ?? ''}
+                max={activity.deadlineDate || undefined}
+                onValueChange={onStartDateChange}
+                className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
+              />
+              <Button
+                type="button"
+                onClick={() => {
+                  if (activity.startDate) onStartDateChange('');
+                  onShowStartDateChange(false);
+                }}
+                aria-label={activity.startDate ? 'Clear activity start date' : 'Cancel adding start date'}
+                className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+              >
+                {activity.startDate ? 'Clear' : 'Cancel'}
+              </Button>
+            </div>
+            {activity.deadlineDate && (
+              <p className="text-xs text-mm-muted">
+                The start date must be on or before the deadline.
+              </p>
+            )}
+          </Field>
+        ) : (
+          <Button
+            type="button"
+            onClick={() => onShowStartDateChange(true)}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+          >
+            <Plus size={15} aria-hidden="true" />
+            Add start date
+          </Button>
+        )}
+        <Field className="gap-1.5">
+          <FieldLabel className="text-sm font-medium text-mm-text">Deadline</FieldLabel>
+          <div className="flex items-center gap-2">
+            <Input
+              type="date"
+              value={activity.deadlineDate ?? ''}
+              min={activity.startDate || undefined}
+              onValueChange={onDeadlineDateChange}
+              className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
+            />
+            {activity.deadlineDate && (
+              <Button
+                type="button"
+                onClick={() => onDeadlineDateChange('')}
+                aria-label="Clear activity deadline"
+                className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+        </Field>
+        {activity.deadlineDate && (
+          <Field className="gap-1.5">
+            <FieldLabel className="text-sm font-medium text-mm-text">
+              Deadline time <span className="font-normal text-mm-muted">(optional)</span>
+            </FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                type="time"
+                step={60}
+                value={activity.deadlineTime ?? ''}
+                onValueChange={onDeadlineTimeChange}
+                className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
+              />
+              {activity.deadlineTime && (
+                <Button
+                  type="button"
+                  onClick={() => onDeadlineTimeChange('')}
+                  aria-label="Clear activity deadline time"
+                  className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+          </Field>
+        )}
+      </fieldset>
+      <Button
+        type="button"
+        aria-pressed={activity.completed ?? false}
+        onClick={() => onCompletionChange(!activity.completed)}
+        className={`inline-flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${activity.completed ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100' : 'border-mm-border bg-white text-mm-text hover:bg-mm-bg'}`}
+      >
+        <Check size={15} aria-hidden="true" />
+        {activity.completed ? 'Mark as unfinished' : 'Mark as finished'}
+      </Button>
+    </section>
+  );
+}
+
+function ActivityPermissionsSettings({
+  listId,
+  activity,
+  activityIndex,
+  taskPermissions,
+  taskOwnerId,
+  users,
+  isLoading,
+  isError,
+  canManage,
+  onPermissionChange,
+}: {
+  listId: string;
+  activity: TaskActivity;
+  activityIndex: number;
+  taskPermissions: TaskListPermission[];
+  taskOwnerId?: string;
+  users: Omit<AuthUser, 'permissions'>[];
+  isLoading: boolean;
+  isError: boolean;
+  canManage: boolean;
+  onPermissionChange: (
+    listId: string,
+    activityId: string,
+    userId: string,
+    allowed: boolean,
+  ) => void;
+}) {
+  const assignableUsers = users.filter((candidate) => candidate.role !== 'SUPER_ADMIN');
+  const inheritedIds = new Set(
+    taskPermissions
+      .filter((permission) => permission.canManageTask)
+      .map((permission) => permission.userId),
+  );
+  const taskOwner = assignableUsers.find(
+    (candidate) => candidate.id === taskOwnerId && candidate.role === 'ADMIN',
+  );
+  if (taskOwner) inheritedIds.add(taskOwner.id);
+  const inheritedUsers = assignableUsers.filter((candidate) => inheritedIds.has(candidate.id));
+  const assignedUsers = assignableUsers.filter(
+    (candidate) =>
+      !inheritedIds.has(candidate.id) &&
+      activity.permissions?.some(
+        (permission) => permission.userId === candidate.id && permission.canManageActivity,
+      ),
+  );
+  const assignedIds = new Set([
+    ...inheritedUsers.map((candidate) => candidate.id),
+    ...assignedUsers.map((candidate) => candidate.id),
+  ]);
+  const availableUsers = assignableUsers.filter((candidate) => !assignedIds.has(candidate.id));
+
+  return (
+    <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
+      <div>
+        <h3 className="text-sm font-semibold text-mm-text">Activity permissions</h3>
+        <p className="mt-1 text-xs text-mm-muted">
+          Direct permissions apply only to “{activity.title || `Activity ${activityIndex + 1}`}”.
+          Task permission holders inherit activity access and are managed in Task settings.
+        </p>
+      </div>
+      {canManage ? (
+        isLoading ? (
+          <p className="text-sm text-mm-muted">Loading CRM users…</p>
+        ) : isError ? (
+          <p className="text-sm text-red-700">Could not load CRM users.</p>
+        ) : assignableUsers.length === 0 ? (
+          <p className="text-sm text-mm-muted">No active admins or team users are available.</p>
+        ) : (
+          <div className="space-y-3 rounded-lg border border-mm-border bg-white p-3">
+            <div>
+              <h4 className="text-sm font-semibold text-mm-text">Manage this activity</h4>
+              <p className="mt-1 text-xs text-mm-muted">
+                Includes editing, reordering, moving, and deleting this activity.
+              </p>
+            </div>
+            <div className="space-y-2">
+              {inheritedUsers.length > 0 && (
+                <div className="space-y-2">
+                  <h5 className="text-xs font-semibold uppercase tracking-wide text-mm-muted">
+                    Inherited from task
+                  </h5>
+                  {inheritedUsers.map((candidate) => (
+                    <div
+                      key={candidate.id}
+                      className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2"
+                    >
+                      <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
+                      <p className="text-xs text-mm-muted">
+                        {candidate.id === taskOwner?.id
+                          ? 'Has access through task ownership.'
+                          : 'Has permissions through this task.'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {assignedUsers.map((candidate) => (
+                <div
+                  key={candidate.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-mm-border bg-mm-bg px-2.5 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
+                    <p className="text-xs text-mm-muted">
+                      {candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPermissionChange(listId, activity.id, candidate.id, false)}
+                    aria-label={`Remove ${candidate.name} from this activity`}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-mm-muted transition-colors hover:bg-white hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+              {inheritedUsers.length === 0 && assignedUsers.length === 0 && (
+                <p className="rounded-md border border-dashed border-mm-border px-2.5 py-3 text-xs text-mm-muted">
+                  No people added yet.
+                </p>
+              )}
+            </div>
+            <select
+              value=""
+              aria-label="Assign a person to this activity"
+              onChange={(event) => {
+                if (event.currentTarget.value) {
+                  onPermissionChange(listId, activity.id, event.currentTarget.value, true);
+                }
+              }}
+              disabled={availableUsers.length === 0}
+              className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <option value="">+ Add person</option>
+              {availableUsers.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name} ({candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )
+      ) : (
+        <p className="rounded-md border border-dashed border-mm-border bg-white px-3 py-3 text-sm text-mm-muted">
+          A Super Admin manages permissions for this activity.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function TaskPermissionsSettings({
+  list,
+  users,
+  isLoading,
+  isError,
+  canManage,
+  onPermissionChange,
+}: {
+  list: CustomTaskList;
+  users: Omit<AuthUser, 'permissions'>[];
+  isLoading: boolean;
+  isError: boolean;
+  canManage: boolean;
+  onPermissionChange: (listId: string, userId: string, allowed: boolean) => void;
+}) {
+  const assignableUsers = users.filter((candidate) => candidate.role !== 'SUPER_ADMIN');
+  const taskOwner = assignableUsers.find(
+    (candidate) => candidate.id === list.ownerId && candidate.role === 'ADMIN',
+  );
+  const assignedUsers = assignableUsers.filter((candidate) =>
+    list.permissions?.some(
+      (permission) => permission.userId === candidate.id && permission.canManageTask,
+    ),
+  );
+  const assignedIds = new Set([
+    ...assignedUsers.map((candidate) => candidate.id),
+    ...(taskOwner ? [taskOwner.id] : []),
+  ]);
+  const availableUsers = assignableUsers.filter((candidate) => !assignedIds.has(candidate.id));
+
+  return (
+    <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
+      <div>
+        <h3 className="text-sm font-semibold text-mm-text">Task permissions</h3>
+        <p className="mt-1 text-xs text-mm-muted">
+          Task managers can edit the title and bar colour, copy or delete this task, and manage its existing activity settings. This does not grant permission to add activities.
+        </p>
+      </div>
+      {canManage ? (
+        isLoading ? (
+          <p className="text-sm text-mm-muted">Loading CRM users…</p>
+        ) : isError ? (
+          <p className="text-sm text-red-700">Could not load CRM users.</p>
+        ) : assignableUsers.length === 0 ? (
+          <p className="text-sm text-mm-muted">No active admins or team users are available.</p>
+        ) : (
+          <div className="space-y-3 rounded-lg border border-mm-border bg-white p-3">
+            <div>
+              <h4 className="text-sm font-semibold text-mm-text">Can manage this task</h4>
+              <p className="mt-1 text-xs text-mm-muted">
+                Select admins or team users to grant access to this task and its activity settings.
+              </p>
+            </div>
+            <div className="space-y-2">
+              {taskOwner && (
+                <div className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2">
+                  <p className="break-words text-sm font-medium text-mm-text">{taskOwner.name}</p>
+                  <p className="text-xs text-mm-muted">Task owner has automatic permissions.</p>
+                </div>
+              )}
+              {assignedUsers.map((candidate) => (
+                <div
+                  key={candidate.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-mm-border bg-mm-bg px-2.5 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
+                    <p className="text-xs text-mm-muted">
+                      {candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPermissionChange(list.id, candidate.id, false)}
+                    aria-label={`Remove ${candidate.name} from this task`}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-mm-muted transition-colors hover:bg-white hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+              {assignedUsers.length === 0 && (
+                <p className="rounded-md border border-dashed border-mm-border px-2.5 py-3 text-xs text-mm-muted">
+                  No additional people added yet.
+                </p>
+              )}
+            </div>
+            <select
+              value=""
+              aria-label="Assign a person to this task"
+              onChange={(event) => {
+                if (event.currentTarget.value) {
+                  onPermissionChange(list.id, event.currentTarget.value, true);
+                }
+              }}
+              disabled={availableUsers.length === 0}
+              className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <option value="">+ Add person</option>
+              {availableUsers.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name} ({candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )
+      ) : (
+        <p className="rounded-md border border-dashed border-mm-border bg-white px-3 py-3 text-sm text-mm-muted">
+          A Super Admin manages permissions for this task.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -337,7 +752,6 @@ function TaskListCard({
   onRemoveActivity,
   onActivityTitleChange,
   onActivityDescriptionChange,
-  onActivityAssigneeChange,
   onActivityPriorityChange,
   onActivityCompletionChange,
   onActivityLabelChange,
@@ -346,11 +760,18 @@ function TaskListCard({
   onActivityDeadlineTimeChange,
   onActivityLabelColorChange,
   onActivityCustomLabelColorChange,
+  onActivityPermissionChange,
+  onTaskPermissionChange,
   onColorChange,
+  onCustomColorChange,
   onDuplicate,
   onDelete,
   assignableUsers,
-  canAssignUsers,
+  canManageActivityPermissions,
+  canManageTaskPermissions,
+  canCreateActivities,
+  canManageTask,
+  canReorderTask,
   isLoadingAssignableUsers,
   isAssignableUsersError,
 }: {
@@ -363,7 +784,6 @@ function TaskListCard({
   onRemoveActivity: (listId: string, activityId: string) => void;
   onActivityTitleChange: (listId: string, activityId: string, title: string) => void;
   onActivityDescriptionChange: (listId: string, activityId: string, descriptionHtml: string) => void;
-  onActivityAssigneeChange: (listId: string, activityId: string, assigneeIds: string[]) => void;
   onActivityPriorityChange: (listId: string, activityId: string, priority: boolean) => void;
   onActivityCompletionChange: (listId: string, activityId: string, completed: boolean) => void;
   onActivityLabelChange: (listId: string, activityId: string, title: string) => void;
@@ -372,11 +792,23 @@ function TaskListCard({
   onActivityDeadlineTimeChange: (listId: string, activityId: string, time: string) => void;
   onActivityLabelColorChange: (listId: string, activityId: string, color: TaskColor) => void;
   onActivityCustomLabelColorChange: (listId: string, activityId: string, color: string) => void;
+  onActivityPermissionChange: (
+    listId: string,
+    activityId: string,
+    userId: string,
+    allowed: boolean,
+  ) => void;
+  onTaskPermissionChange: (listId: string, userId: string, allowed: boolean) => void;
   onColorChange: (listId: string, color: TaskColor) => void;
+  onCustomColorChange: (listId: string, color: string) => void;
   onDuplicate: (listId: string) => void;
   onDelete: (listId: string) => void;
   assignableUsers: Omit<AuthUser, 'permissions'>[];
-  canAssignUsers: boolean;
+  canManageActivityPermissions: boolean;
+  canManageTaskPermissions: boolean;
+  canCreateActivities: boolean;
+  canManageTask: boolean;
+  canReorderTask: boolean;
   isLoadingAssignableUsers: boolean;
   isAssignableUsersError: boolean;
 }) {
@@ -443,9 +875,11 @@ function TaskListCard({
   const [activityTitle, setActivityTitle] = useState('');
   const [showStartDateByActivity, setShowStartDateByActivity] = useState<Record<string, boolean>>({});
   const taskColor = isTaskColor(list.color) ? list.color : 'stone';
+  const taskCustomColor = isHexColor(list.customColor) ? list.customColor : undefined;
 
   function submitActivity(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canCreateActivities) return;
     const title = activityTitle.trim();
     if (!title) return;
     onAddActivity(list.id, title);
@@ -460,10 +894,12 @@ function TaskListCard({
     >
       <TaskListReorderHandle
         value={list.id}
+        disabled={!canReorderTask}
         aria-label={`Reorder ${list.title || `task ${index + 1}`}`}
         aria-describedby="task-list-reorder-help"
         title="Drag to reorder"
-        className={`relative z-10 block h-3 w-full cursor-grab touch-none select-none rounded-t-xl ${TASK_BAR_FILL_COLORS[taskColor]} transition-[height] duration-200 ease-in-out hover:h-4 focus-visible:h-4 data-[grabbed]:h-4 data-[grabbed]:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent`}
+        className={`relative z-10 block h-3 w-full cursor-grab touch-none select-none rounded-t-xl ${taskCustomColor ? '' : TASK_BAR_FILL_COLORS[taskColor]} transition-[height] duration-200 ease-in-out hover:h-4 focus-visible:h-4 data-[grabbed]:h-4 data-[grabbed]:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent`}
+        style={taskCustomColor ? { backgroundColor: taskCustomColor } : undefined}
       >
         <span className="sr-only">Drag to reorder this task</span>
       </TaskListReorderHandle>
@@ -474,24 +910,29 @@ function TaskListCard({
             value={list.title}
             onValueChange={(title) => onTitleChange(list.id, title)}
             placeholder="Task title"
+            disabled={!canManageTask}
             className="block min-h-9 w-full resize-none overflow-hidden break-words border-0 bg-transparent px-2 py-1.5 font-semibold leading-5 text-mm-text placeholder:text-mm-muted caret-mm-text shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
           />
         </Field>
 
         <Dialog>
           <DialogTrigger
+            disabled={!canManageTask}
             aria-label={`Open settings for task ${index + 1}`}
             className="inline-flex size-9 shrink-0 items-center justify-center rounded-md bg-mm-accent text-white transition-colors hover:bg-neutral-700 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
           >
             <Settings2 size={17} aria-hidden="true" />
           </DialogTrigger>
           <DialogBackdrop />
-          <DialogContent className={`max-w-md space-y-5 rounded-xl border border-mm-border border-t-[6px] ${TASK_BAR_COLORS[taskColor]} bg-mm-surface p-6 shadow-xl`}>
+          <DialogContent
+            className={`max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-5xl space-y-5 overflow-y-auto rounded-xl border border-mm-border border-t-[6px] ${TASK_BAR_COLORS[taskColor]} bg-mm-surface p-6 shadow-xl`}
+            style={taskCustomColor ? { borderTopColor: taskCustomColor } : undefined}
+          >
             <div className="flex items-start justify-between gap-4">
               <div className="space-y-1">
                 <DialogTitle className="text-lg font-semibold text-mm-text">Task settings</DialogTitle>
                 <DialogDescription className="text-sm text-mm-muted">
-                  Update this task, choose its bar color, or make a copy.
+                  Update this task, choose its bar colour, manage access, or make a copy.
                 </DialogDescription>
               </div>
               <DialogClose
@@ -501,83 +942,122 @@ function TaskListCard({
               </DialogClose>
             </div>
 
-            <Field className="gap-1.5">
-              <FieldLabel className="text-sm font-medium text-mm-text">Task title</FieldLabel>
-              <AutoGrowingTextarea
-                value={list.title}
-                onValueChange={(title) => onTitleChange(list.id, title)}
-                placeholder="Task title"
-                className="block min-h-10 w-full resize-none overflow-hidden break-words rounded-md border border-mm-border bg-white px-3 py-2 text-sm leading-5 text-mm-text placeholder:text-mm-muted caret-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-              />
-            </Field>
+            <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(18rem,0.9fr)]">
+              <div className="space-y-5">
+                <Field className="gap-1.5">
+                  <FieldLabel className="text-sm font-medium text-mm-text">Task title</FieldLabel>
+                  <AutoGrowingTextarea
+                    value={list.title}
+                    onValueChange={(title) => onTitleChange(list.id, title)}
+                    placeholder="Task title"
+                    disabled={!canManageTask}
+                    className="block min-h-10 w-full resize-none overflow-hidden break-words rounded-md border border-mm-border bg-white px-3 py-2 text-sm leading-5 text-mm-text placeholder:text-mm-muted caret-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                  />
+                </Field>
 
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium text-mm-text">Task bar color</legend>
-              <div className="grid grid-cols-3 gap-2">
-                {TASK_COLOR_OPTIONS.map((option) => {
-                  const selected = taskColor === option.value;
-                  return (
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium text-mm-text">Task bar colour</legend>
+                  <select
+                    value={taskCustomColor ? 'custom' : taskColor}
+                    aria-label="Task bar colour"
+                    disabled={!canManageTask}
+                    onChange={(event) => {
+                      if (isTaskColor(event.currentTarget.value)) {
+                        onColorChange(list.id, event.currentTarget.value);
+                      }
+                    }}
+                    className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {taskCustomColor && <option value="custom">Custom colour selected</option>}
+                    {TASK_COLOR_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-2">
                     <Button
-                      key={option.value}
                       type="button"
-                      aria-label={`${option.label} task bar color`}
-                      aria-pressed={selected}
-                      onClick={() => onColorChange(list.id, option.value)}
-                      className={`inline-flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${selected ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white hover:bg-mm-bg'}`}
+                      aria-label="Choose a custom task bar colour"
+                      aria-pressed={Boolean(taskCustomColor)}
+                      disabled={!canManageTask}
+                      onClick={(event) => {
+                        const picker = event.currentTarget.nextElementSibling;
+                        if (picker instanceof HTMLInputElement) picker.click();
+                      }}
+                      className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none hover:bg-mm-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent disabled:cursor-not-allowed disabled:opacity-60 ${taskCustomColor ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white'}`}
                     >
-                      <span className="inline-flex items-center gap-2">
-                        <span className={`size-3 rounded-full ${option.className}`} aria-hidden="true" />
-                        {option.label}
-                      </span>
-                      {selected && <Check size={15} aria-hidden="true" />}
+                      <span
+                        className="size-3 rounded-full border border-mm-border"
+                        style={{ backgroundColor: taskCustomColor ?? '#ffffff' }}
+                        aria-hidden="true"
+                      />
+                      Custom colour
+                      {taskCustomColor && <Check size={15} aria-hidden="true" />}
                     </Button>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            <div className="space-y-2 border-t border-mm-border pt-4">
-              <p className="text-sm font-medium text-mm-text">Task actions</p>
-              <DialogClose
-                onClick={() => onDuplicate(list.id)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-              >
-                <Copy size={15} aria-hidden="true" />
-                Copy task
-              </DialogClose>
-
-              <AlertDialog>
-                <AlertDialogTrigger
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
-                >
-                  <Trash2 size={15} aria-hidden="true" />
-                  Delete task
-                </AlertDialogTrigger>
-                <AlertDialogBackdrop />
-                <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
-                  <div className="space-y-2">
-                    <AlertDialogTitle className="text-lg font-semibold text-mm-text">
-                      Delete this task?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription className="text-sm text-mm-muted">
-                      “{list.title || `Task ${index + 1}`}” and its activities will be removed from this browser.
-                    </AlertDialogDescription>
+                    <input
+                      type="color"
+                      aria-label="Custom task bar colour"
+                      value={taskCustomColor ?? '#3b82f6'}
+                      onChange={(event) => onCustomColorChange(list.id, event.currentTarget.value)}
+                      disabled={!canManageTask}
+                      tabIndex={-1}
+                      className="sr-only"
+                    />
                   </div>
-                  <div className="mt-6 flex justify-end gap-2">
-                    <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
-                      Keep task
-                    </AlertDialogClose>
-                    <AlertDialogClose
-                      value="confirm"
-                      data-agent-confirm={`Deletes task ${index + 1} and all its activities from this browser`}
-                      onClick={() => onDelete(list.id)}
-                      className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                </fieldset>
+
+                <div className="space-y-2 border-t border-mm-border pt-4">
+                  <p className="text-sm font-medium text-mm-text">Task actions</p>
+                  <DialogClose
+                    onClick={() => onDuplicate(list.id)}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                  >
+                    <Copy size={15} aria-hidden="true" />
+                    Copy task
+                  </DialogClose>
+
+                  <AlertDialog>
+                    <AlertDialogTrigger
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
                     >
+                      <Trash2 size={15} aria-hidden="true" />
                       Delete task
-                    </AlertDialogClose>
-                  </div>
-                </AlertDialogContent>
-              </AlertDialog>
+                    </AlertDialogTrigger>
+                    <AlertDialogBackdrop />
+                    <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
+                      <div className="space-y-2">
+                        <AlertDialogTitle className="text-lg font-semibold text-mm-text">
+                          Delete this task?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription className="text-sm text-mm-muted">
+                          “{list.title || `Task ${index + 1}`}” and its activities will be removed from the shared task board.
+                        </AlertDialogDescription>
+                      </div>
+                      <div className="mt-6 flex justify-end gap-2">
+                        <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
+                          Keep task
+                        </AlertDialogClose>
+                        <AlertDialogClose
+                          value="confirm"
+                          data-agent-confirm={`Deletes task ${index + 1} and all its activities from the shared task board`}
+                          onClick={() => onDelete(list.id)}
+                          className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                        >
+                          Delete task
+                        </AlertDialogClose>
+                      </div>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
+              </div>
+
+              <TaskPermissionsSettings
+                list={list}
+                users={assignableUsers}
+                isLoading={isLoadingAssignableUsers}
+                isError={isAssignableUsersError}
+                canManage={canManageTaskPermissions}
+                onPermissionChange={onTaskPermissionChange}
+              />
             </div>
           </DialogContent>
         </Dialog>
@@ -591,6 +1071,7 @@ function TaskListCard({
         >
           {activities.length > 0 ? (
             activities.map((activity, activityIndex) => {
+              const canManageThisActivity = activity.access?.canManageActivity ?? false;
               const labelColor = isTaskColor(activity.label?.color)
                 ? activity.label.color
                 : 'blue';
@@ -604,8 +1085,6 @@ function TaskListCard({
                     color: getContrastingTextColor(customLabelColor),
                   }
                 : undefined;
-              const activityAssigneeIds =
-                activity.assigneeIds ?? (activity.assigneeId ? [activity.assigneeId] : []);
               const showStartDate =
                 Boolean(activity.startDate) || showStartDateByActivity[activity.id] === true;
               const deadlineStatus = activity.deadlineDate
@@ -620,6 +1099,7 @@ function TaskListCard({
                 >
                   <TaskActivityTransferHandle
                     value={activity.id}
+                    disabled={!canManageThisActivity}
                     aria-label={`Move ${activity.title || `activity ${activityIndex + 1}`}`}
                     aria-describedby="task-activity-transfer-help"
                     title="Drag to reorder or move to another task"
@@ -693,7 +1173,7 @@ function TaskListCard({
                       <Info size={15} aria-hidden="true" />
                     </DialogTrigger>
                     <DialogBackdrop />
-                    <DialogContent className="max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-6xl space-y-5 overflow-y-auto rounded-xl border border-mm-border bg-mm-surface p-5 shadow-xl">
+                    <DialogContent className="max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-[88rem] space-y-5 overflow-y-auto rounded-xl border border-mm-border bg-mm-surface p-5 shadow-xl">
                       <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1">
                           <DialogTitle className="text-lg font-semibold text-mm-text">
@@ -708,7 +1188,13 @@ function TaskListCard({
                         </DialogClose>
                       </div>
 
-                      <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
+                      {!canManageThisActivity && (
+                        <p className="rounded-md border border-mm-border bg-mm-bg px-3 py-2 text-sm text-mm-muted">
+                          You can view these activity details, but don’t have permission to edit them.
+                        </p>
+                      )}
+                      <fieldset disabled={!canManageThisActivity} className="contents">
+                      <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-[minmax(20rem,1fr)_minmax(26rem,1fr)_minmax(26rem,1fr)] 2xl:grid-cols-[minmax(20rem,1fr)_minmax(31rem,1fr)_minmax(31rem,1fr)]">
                         <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
                           <h3 className="text-sm font-semibold text-mm-text">Activity details</h3>
                       <Field className="gap-1.5">
@@ -763,331 +1249,90 @@ function TaskListCard({
                         />
                       </Field>
 
-                      <fieldset className="space-y-2">
-                        <legend className="text-sm font-medium text-mm-text">Label color</legend>
-                        <div className="grid grid-cols-3 gap-2">
-                          {TASK_COLOR_OPTIONS.map((option) => {
-                            const selected = !customLabelColor && labelColor === option.value;
-                            return (
-                              <Button
-                                key={option.value}
-                                type="button"
-                                aria-label={`${option.label} label color`}
-                                aria-pressed={selected}
-                                onClick={() =>
-                                  onActivityLabelColorChange(list.id, activity.id, option.value)
+                        <ActivityDateStatusSettings
+                          activity={activity}
+                          showStartDate={showStartDate}
+                          onShowStartDateChange={(show) =>
+                            setShowStartDateByActivity((current) => ({
+                              ...current,
+                              [activity.id]: show,
+                            }))
+                          }
+                          onStartDateChange={(date) =>
+                            onActivityStartDateChange(list.id, activity.id, date)
+                          }
+                          onDeadlineDateChange={(date) =>
+                            onActivityDeadlineDateChange(list.id, activity.id, date)
+                          }
+                          onDeadlineTimeChange={(time) =>
+                            onActivityDeadlineTimeChange(list.id, activity.id, time)
+                          }
+                          onCompletionChange={(completed) =>
+                            onActivityCompletionChange(list.id, activity.id, completed)
+                          }
+                        />
+                        </section>
+                        <section className="relative flex min-h-0 flex-col gap-3 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
+                          <fieldset className="shrink-0 space-y-2">
+                            <legend className="text-sm font-medium text-mm-text">Label colour</legend>
+                            <select
+                              value={customLabelColor ? 'custom' : labelColor}
+                              aria-label="Label colour"
+                              onChange={(event) => {
+                                if (isTaskColor(event.currentTarget.value)) {
+                                  onActivityLabelColorChange(
+                                    list.id,
+                                    activity.id,
+                                    event.currentTarget.value,
+                                  );
                                 }
-                                className={`inline-flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${selected ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white hover:bg-mm-bg'}`}
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <span
-                                    className={`size-3 rounded-full ${option.className}`}
-                                    aria-hidden="true"
-                                  />
+                              }}
+                              className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                            >
+                              {customLabelColor && <option value="custom">Custom colour selected</option>}
+                              {TASK_COLOR_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>
                                   {option.label}
-                                </span>
-                                {selected && <Check size={15} aria-hidden="true" />}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Button
-                            type="button"
-                            aria-label="Choose a custom label colour"
-                            aria-pressed={Boolean(customLabelColor)}
-                            onClick={(event) => {
-                              const picker = event.currentTarget.nextElementSibling;
-                              if (picker instanceof HTMLInputElement) picker.click();
-                            }}
-                            className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none hover:bg-mm-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${customLabelColor ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white'}`}
-                          >
-                            <span
-                              className="size-3 rounded-full border border-mm-border"
-                              style={{ backgroundColor: customLabelColor ?? '#ffffff' }}
-                              aria-hidden="true"
-                            />
-                            Custom colour
-                            {customLabelColor && <Check size={15} aria-hidden="true" />}
-                          </Button>
-                          <input
-                            type="color"
-                            aria-label="Custom label colour"
-                            value={customLabelColor ?? '#3b82f6'}
-                            onChange={(event) =>
-                              onActivityCustomLabelColorChange(
-                                list.id,
-                                activity.id,
-                                event.currentTarget.value,
-                              )
-                            }
-                            tabIndex={-1}
-                            className="sr-only"
-                          />
-                        </div>
-                      </fieldset>
-
-                        </section>
-                        <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
-                          <h3 className="text-sm font-semibold text-mm-text">Dates and status</h3>
-                      <fieldset className="space-y-3">
-                        <legend className="text-sm font-medium text-mm-text">Activity dates</legend>
-                        <p className="text-xs text-mm-muted">
-                          Dates are optional and appear on the activity card when set.
-                        </p>
-                        {showStartDate ? (
-                          <Field className="gap-1.5">
-                            <FieldLabel className="text-sm font-medium text-mm-text">
-                              Start date <span className="font-normal text-mm-muted">(optional)</span>
-                            </FieldLabel>
+                                </option>
+                              ))}
+                            </select>
                             <div className="flex items-center gap-2">
-                              <Input
-                                type="date"
-                                value={activity.startDate ?? ''}
-                                max={activity.deadlineDate || undefined}
-                                onValueChange={(date) =>
-                                  onActivityStartDateChange(list.id, activity.id, date)
-                                }
-                                className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
-                              />
                               <Button
                                 type="button"
-                                onClick={() => {
-                                  if (activity.startDate) {
-                                    onActivityStartDateChange(list.id, activity.id, '');
-                                  }
-                                  setShowStartDateByActivity((current) => ({
-                                    ...current,
-                                    [activity.id]: false,
-                                  }));
+                                aria-label="Choose a custom label colour"
+                                aria-pressed={Boolean(customLabelColor)}
+                                onClick={(event) => {
+                                  const picker = event.currentTarget.nextElementSibling;
+                                  if (picker instanceof HTMLInputElement) picker.click();
                                 }}
-                                aria-label={activity.startDate ? 'Clear activity start date' : 'Cancel adding start date'}
-                                className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                                className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-2 text-sm text-mm-text transition-none hover:bg-mm-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${customLabelColor ? 'border-mm-accent bg-mm-bg font-medium' : 'border-mm-border bg-white'}`}
                               >
-                                {activity.startDate ? 'Clear' : 'Cancel'}
+                                <span
+                                  className="size-3 rounded-full border border-mm-border"
+                                  style={{ backgroundColor: customLabelColor ?? '#ffffff' }}
+                                  aria-hidden="true"
+                                />
+                                Custom colour
+                                {customLabelColor && <Check size={15} aria-hidden="true" />}
                               </Button>
-                            </div>
-                            {activity.deadlineDate && (
-                              <p className="text-xs text-mm-muted">
-                                The start date must be on or before the deadline.
-                              </p>
-                            )}
-                          </Field>
-                        ) : (
-                          <Button
-                            type="button"
-                            onClick={() =>
-                              setShowStartDateByActivity((current) => ({
-                                ...current,
-                                [activity.id]: true,
-                              }))
-                            }
-                            className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                          >
-                            <Plus size={15} aria-hidden="true" />
-                            Add start date
-                          </Button>
-                        )}
-                        <Field className="gap-1.5">
-                          <FieldLabel className="text-sm font-medium text-mm-text">
-                            Deadline
-                          </FieldLabel>
-                          <div className="flex items-center gap-2">
-                            <Input
-                              type="date"
-                              value={activity.deadlineDate ?? ''}
-                              min={activity.startDate || undefined}
-                              onValueChange={(date) =>
-                                onActivityDeadlineDateChange(list.id, activity.id, date)
-                              }
-                              className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
-                            />
-                            {activity.deadlineDate && (
-                              <Button
-                                type="button"
-                                onClick={() =>
-                                  onActivityDeadlineDateChange(list.id, activity.id, '')
+                              <input
+                                type="color"
+                                aria-label="Custom label colour"
+                                value={customLabelColor ?? '#3b82f6'}
+                                onChange={(event) =>
+                                  onActivityCustomLabelColorChange(
+                                    list.id,
+                                    activity.id,
+                                    event.currentTarget.value,
+                                  )
                                 }
-                                aria-label="Clear activity deadline"
-                                className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                              >
-                                Clear
-                              </Button>
-                            )}
-                          </div>
-                        </Field>
-                        {activity.deadlineDate && (
-                          <Field className="gap-1.5">
-                            <FieldLabel className="text-sm font-medium text-mm-text">
-                              Deadline time{' '}
-                              <span className="font-normal text-mm-muted">(optional)</span>
-                            </FieldLabel>
-                            <div className="flex items-center gap-2">
-                              <Input
-                                type="time"
-                                step={60}
-                                value={activity.deadlineTime ?? ''}
-                                onValueChange={(time) =>
-                                  onActivityDeadlineTimeChange(list.id, activity.id, time)
-                                }
-                                className="h-10 min-w-0 flex-1 rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text [color-scheme:light]"
+                                tabIndex={-1}
+                                className="sr-only"
                               />
-                              {activity.deadlineTime && (
-                                <Button
-                                  type="button"
-                                  onClick={() =>
-                                    onActivityDeadlineTimeChange(list.id, activity.id, '')
-                                  }
-                                  aria-label="Clear activity deadline time"
-                                  className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                                >
-                                  Clear
-                                </Button>
-                              )}
                             </div>
-                          </Field>
-                        )}
-                      </fieldset>
-
-                      <section className="space-y-2 rounded-lg border border-mm-border bg-white p-3">
-                        <h4 className="text-sm font-medium text-mm-text">Assignment</h4>
-                        {canAssignUsers ? (
-                          <>
-                            <div className="flex flex-wrap gap-2">
-                              {activityAssigneeIds.map((assigneeId) => {
-                                const user = assignableUsers.find((candidate) => candidate.id === assigneeId);
-                                const displayName = user?.name ?? 'Unavailable CRM user';
-
-                                return (
-                                  <span
-                                    key={assigneeId}
-                                    className="inline-flex items-center gap-1 rounded-full border border-mm-border bg-mm-bg py-1 pl-2.5 pr-1 text-xs text-mm-text"
-                                  >
-                                    {displayName}
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onActivityAssigneeChange(
-                                          list.id,
-                                          activity.id,
-                                          activityAssigneeIds.filter((id) => id !== assigneeId),
-                                        )
-                                      }
-                                      aria-label={`Remove ${displayName} from this activity`}
-                                      className="inline-flex size-5 items-center justify-center rounded-full text-mm-muted hover:bg-white hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                                    >
-                                      <X size={13} aria-hidden="true" />
-                                    </button>
-                                  </span>
-                                );
-                              })}
-                              {activityAssigneeIds.length === 0 && (
-                                <p className="text-xs text-mm-muted">No people tagged yet.</p>
-                              )}
-                            </div>
-                            <Field className="gap-1.5">
-                              <FieldLabel className="text-sm text-mm-muted">
-                                Tag a CRM user
-                              </FieldLabel>
-                              <select
-                                value=""
-                                aria-label="Tag a CRM user to this activity"
-                                onChange={(event) => {
-                                  const assigneeId = event.currentTarget.value;
-                                  if (!assigneeId || activityAssigneeIds.includes(assigneeId)) return;
-                                  onActivityAssigneeChange(list.id, activity.id, [
-                                    ...activityAssigneeIds,
-                                    assigneeId,
-                                  ]);
-                                }}
-                                disabled={isLoadingAssignableUsers || isAssignableUsersError}
-                                className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text disabled:cursor-not-allowed disabled:opacity-60"
-                              >
-                                <option value="">Choose a person to tag…</option>
-                                {assignableUsers
-                                  .filter((user) => !activityAssigneeIds.includes(user.id))
-                                  .map((user) => (
-                                    <option key={user.id} value={user.id}>
-                                      {user.name} ({user.role.replace('_', ' ')})
-                                    </option>
-                                  ))}
-                              </select>
-                            </Field>
-                            {isLoadingAssignableUsers && (
-                              <p className="text-xs text-mm-muted">Loading CRM users…</p>
-                            )}
-                            {isAssignableUsersError && (
-                              <p className="text-xs text-red-700">
-                                Could not load CRM users for assignment.
-                              </p>
-                            )}
-                            {!isLoadingAssignableUsers &&
-                              !isAssignableUsersError &&
-                              assignableUsers.length === 0 && (
-                                <p className="text-xs text-mm-muted">
-                                  No CRM users are available to assign.
-                                </p>
-                              )}
-                          </>
-                        ) : (
-                          <p className="text-xs text-mm-muted">
-                            Your account does not have permission to assign users.
-                          </p>
-                        )}
-                      </section>
-
-                      <Button
-                        type="button"
-                        aria-pressed={activity.completed ?? false}
-                        onClick={() =>
-                          onActivityCompletionChange(
-                            list.id,
-                            activity.id,
-                            !activity.completed,
-                          )
-                        }
-                        className={`inline-flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent ${activity.completed ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100' : 'border-mm-border bg-white text-mm-text hover:bg-mm-bg'}`}
-                      >
-                        <Check size={15} aria-hidden="true" />
-                        {activity.completed ? 'Mark as unfinished' : 'Mark as finished'}
-                      </Button>
-
-                      <div className="border-t border-mm-border pt-4">
-                        <AlertDialog>
-                        <AlertDialogTrigger className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
-                            <Trash2 size={15} aria-hidden="true" />
-                            Delete activity
-                          </AlertDialogTrigger>
-                          <AlertDialogBackdrop />
-                          <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
-                            <div className="space-y-2">
-                              <AlertDialogTitle className="text-lg font-semibold text-mm-text">
-                                Delete this activity?
-                              </AlertDialogTitle>
-                              <AlertDialogDescription className="text-sm text-mm-muted">
-                                “{activity.title || `Activity ${activityIndex + 1}`}” will be removed from this browser.
-                              </AlertDialogDescription>
-                            </div>
-                            <div className="mt-6 flex justify-end gap-2">
-                              <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
-                                Keep activity
-                              </AlertDialogClose>
-                              <AlertDialogClose
-                                value="confirm"
-                                data-agent-confirm={`Deletes activity ${activityIndex + 1} from task ${index + 1}`}
-                                onClick={() => onRemoveActivity(list.id, activity.id)}
-                                className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                              >
-                                Delete activity
-                              </AlertDialogClose>
-                            </div>
-                          </AlertDialogContent>
-                        </AlertDialog>
-                      </div>
-                        </section>
-                        <section className="relative min-h-[24rem] rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm lg:min-h-0">
+                          </fieldset>
                           <h3 className="text-sm font-semibold text-mm-text">Description</h3>
-                          <Field className="absolute inset-x-4 bottom-4 top-[3.25rem] flex min-h-0 flex-col gap-1.5">
+                          <Field className="flex min-h-0 flex-1 flex-col gap-1.5">
                             <FieldLabel className="sr-only">Description</FieldLabel>
                             <Suspense
                               fallback={
@@ -1099,6 +1344,7 @@ function TaskListCard({
                               <ActivityDescriptionEditor
                                 value={activity.descriptionHtml}
                                 legacyText={activity.description}
+                                disabled={!canManageThisActivity}
                                 onValueChange={(descriptionHtml) =>
                                   onActivityDescriptionChange(list.id, activity.id, descriptionHtml)
                                 }
@@ -1106,7 +1352,54 @@ function TaskListCard({
                             </Suspense>
                           </Field>
                         </section>
+                        <ActivityPermissionsSettings
+                          listId={list.id}
+                          activity={activity}
+                          activityIndex={activityIndex}
+                          taskPermissions={list.permissions ?? []}
+                          taskOwnerId={list.ownerId}
+                          users={assignableUsers}
+                          isLoading={isLoadingAssignableUsers}
+                          isError={isAssignableUsersError}
+                          canManage={canManageActivityPermissions}
+                          onPermissionChange={onActivityPermissionChange}
+                        />
                       </div>
+                      </fieldset>
+                      {canManageThisActivity && (
+                        <div className="border-t border-mm-border pt-4">
+                          <AlertDialog>
+                            <AlertDialogTrigger className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
+                              <Trash2 size={15} aria-hidden="true" />
+                              Delete activity
+                            </AlertDialogTrigger>
+                            <AlertDialogBackdrop />
+                            <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
+                              <div className="space-y-2">
+                                <AlertDialogTitle className="text-lg font-semibold text-mm-text">
+                                  Delete this activity?
+                                </AlertDialogTitle>
+                                <AlertDialogDescription className="text-sm text-mm-muted">
+                                  “{activity.title || `Activity ${activityIndex + 1}`}” will be removed from the shared task board.
+                                </AlertDialogDescription>
+                              </div>
+                              <div className="mt-6 flex justify-end gap-2">
+                                <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
+                                  Keep activity
+                                </AlertDialogClose>
+                                <AlertDialogClose
+                                  value="confirm"
+                                  data-agent-confirm={`Deletes activity ${activityIndex + 1} from task ${index + 1}`}
+                                  onClick={() => onRemoveActivity(list.id, activity.id)}
+                                  className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                                >
+                                  Delete activity
+                                </AlertDialogClose>
+                              </div>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        </div>
+                      )}
                     </DialogContent>
                   </Dialog>
                   {activity.completed && (
@@ -1125,7 +1418,7 @@ function TaskListCard({
         </TaskActivityTransferList>
 
         <div className="pt-2">
-          {isAddingActivity ? (
+          {isAddingActivity && canCreateActivities ? (
             <form onSubmit={submitActivity} className="space-y-2 rounded-lg border border-mm-border bg-white p-3">
             <Field className="gap-1">
               <FieldLabel className="text-xs font-medium text-mm-muted">
@@ -1159,7 +1452,7 @@ function TaskListCard({
               </Button>
             </div>
             </form>
-          ) : (
+          ) : canCreateActivities ? (
             <Button
               type="button"
               onClick={() => setIsAddingActivity(true)}
@@ -1168,6 +1461,10 @@ function TaskListCard({
               <Plus size={16} aria-hidden="true" />
               Add activity
             </Button>
+          ) : (
+            <p className="rounded-md border border-dashed border-mm-border px-3 py-3 text-center text-xs text-mm-muted">
+              You don’t have permission to add activities to this task.
+            </p>
           )}
         </div>
       </div>
@@ -1176,8 +1473,16 @@ function TaskListCard({
 }
 
 export function TaskListsBoard({ userId }: { userId: string }) {
-  const { can } = useAuth();
-  const canAssignUsers = can('tasks:assign');
+  const { can, user } = useAuth();
+  const canManageActivityPermissions = user?.role === 'SUPER_ADMIN';
+  const canCreateTaskLists = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+  const queryClient = useQueryClient();
+  const boardQuery = useQuery({
+    queryKey: ['task-board', 'shared'],
+    queryFn: () => getTaskBoard<CustomTaskList>(),
+    enabled: can('tasks:read'),
+    refetchInterval: 15000,
+  });
   const {
     data: assignableUsers = [],
     isLoading: isLoadingAssignableUsers,
@@ -1185,14 +1490,127 @@ export function TaskListsBoard({ userId }: { userId: string }) {
   } = useQuery({
     queryKey: ['users', 'assignable'],
     queryFn: getAssignableUsers,
-    enabled: canAssignUsers,
+    enabled: canManageActivityPermissions,
   });
   const storageKey = `mind-melt-crm:task-lists:${userId}`;
-  const [lists, setLists] = useState<CustomTaskList[]>(() => readTaskLists(storageKey));
+  const [lists, setLists] = useState<CustomTaskList[]>([]);
+  const [boardLoaded, setBoardLoaded] = useState(false);
+  const [boardSaveError, setBoardSaveError] = useState('');
+  const boardReadyRef = useRef(false);
+  const boardRevisionRef = useRef<number | null>(null);
+  const lastSavedListsRef = useRef('');
+  const latestListsRef = useRef(lists);
+  const saveTimerRef = useRef<number | null>(null);
+  const saveBusyRef = useRef(false);
+  const saveQueuedRef = useRef(false);
+  const saveBlockedRef = useRef(false);
+  const saveLatestBoardRef = useRef<() => Promise<void>>(async () => {});
+  latestListsRef.current = lists;
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const taskBoardScrollRef = useRef<HTMLDivElement>(null);
   const [hasMoreTasksToLeft, setHasMoreTasksToLeft] = useState(false);
   const [hasMoreTasksToRight, setHasMoreTasksToRight] = useState(false);
+
+  useEffect(() => {
+    const remoteBoard = boardQuery.data;
+    if (!remoteBoard) return;
+
+    const remoteLists = remoteBoard.lists;
+    const remoteSignature = JSON.stringify(remoteLists);
+
+    if (!boardReadyRef.current) {
+      boardRevisionRef.current = remoteBoard.revision;
+      const remoteIds = new Set(remoteLists.map((list) => list.id));
+      const legacyLists = (canCreateTaskLists ? readTaskLists(storageKey) : [])
+        .filter((list) => !remoteIds.has(list.id))
+        .map((list) => ({
+          ...list,
+          access: {
+            canCreateActivities: true,
+            canManageTask: true,
+          },
+          activities: list.activities.map((activity) => ({
+            ...activity,
+            access: { canManageActivity: true },
+          })),
+        }));
+      const initialLists = [...remoteLists, ...legacyLists];
+      boardReadyRef.current = true;
+      lastSavedListsRef.current = remoteSignature;
+      setBoardLoaded(true);
+      setLists(initialLists);
+      return;
+    }
+
+    if (
+      JSON.stringify(latestListsRef.current) === lastSavedListsRef.current &&
+      (remoteBoard.revision !== boardRevisionRef.current ||
+        remoteSignature !== lastSavedListsRef.current)
+    ) {
+      boardRevisionRef.current = remoteBoard.revision;
+      lastSavedListsRef.current = remoteSignature;
+      setLists(remoteLists);
+    }
+  }, [boardQuery.data, canCreateTaskLists, storageKey]);
+
+  saveLatestBoardRef.current = async () => {
+    if (!boardReadyRef.current || saveBlockedRef.current) return;
+    if (saveBusyRef.current) {
+      saveQueuedRef.current = true;
+      return;
+    }
+
+    const snapshot = latestListsRef.current;
+    const snapshotSignature = JSON.stringify(snapshot);
+    if (snapshotSignature === lastSavedListsRef.current) return;
+
+    saveBusyRef.current = true;
+    saveQueuedRef.current = false;
+    try {
+      const updated = await replaceTaskBoard(
+        snapshot,
+        boardRevisionRef.current ?? 0,
+      );
+      boardRevisionRef.current = updated.revision;
+      lastSavedListsRef.current = JSON.stringify(updated.lists);
+      queryClient.setQueryData(['task-board', 'shared'], updated);
+      window.localStorage.removeItem(storageKey);
+      setBoardSaveError('');
+      if (JSON.stringify(latestListsRef.current) === snapshotSignature) {
+        setLists(updated.lists);
+      } else {
+        saveQueuedRef.current = true;
+      }
+    } catch (error) {
+      saveBlockedRef.current = true;
+      const message = error instanceof Error ? error.message : 'Could not save the shared task board.';
+      setBoardSaveError(message);
+    } finally {
+      saveBusyRef.current = false;
+      if (saveQueuedRef.current && !saveBlockedRef.current) {
+        saveTimerRef.current = window.setTimeout(
+          () => void saveLatestBoardRef.current(),
+          250,
+        );
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!boardLoaded || saveBlockedRef.current) return;
+    if (JSON.stringify(lists) === lastSavedListsRef.current) return;
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(
+      () => void saveLatestBoardRef.current(),
+      450,
+    );
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [boardLoaded, lists, storageKey]);
 
   function updateTaskScrollIndicator() {
     const board = taskBoardScrollRef.current;
@@ -1222,38 +1640,90 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     return () => window.clearTimeout(timeoutId);
   }, [currentDate]);
 
-  useEffect(() => {
+  async function reloadSharedBoard() {
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify(lists));
-    } catch {
-      // Keep the board usable for this session if browser storage is unavailable.
+      const latest = await getTaskBoard<CustomTaskList>();
+      boardRevisionRef.current = latest.revision;
+      lastSavedListsRef.current = JSON.stringify(latest.lists);
+      saveBlockedRef.current = false;
+      setBoardSaveError('');
+      setLists(latest.lists);
+      queryClient.setQueryData(['task-board', 'shared'], latest);
+    } catch (error) {
+      setBoardSaveError(
+        error instanceof Error ? error.message : 'Could not reload the shared task board.',
+      );
     }
-  }, [lists, storageKey]);
+  }
+
+  async function retrySharedBoardSave() {
+    saveBlockedRef.current = false;
+    saveQueuedRef.current = false;
+    setBoardSaveError('');
+    await saveLatestBoardRef.current();
+  }
 
   function addList() {
+    if (!canCreateTaskLists) return;
     setLists((current) => [
       ...current,
-      { id: crypto.randomUUID(), title: 'New task', activities: [], color: 'stone' },
+      {
+        id: crypto.randomUUID(),
+        title: 'New task',
+        activities: [],
+        color: 'stone',
+        access: {
+          canCreateActivities: true,
+          canManageTask: true,
+        },
+      },
     ]);
   }
 
+  function hasListRight(
+    listId: string,
+    permission: keyof Pick<TaskListAccess, 'canCreateActivities' | 'canManageTask'>,
+  ) {
+    if (user?.role === 'SUPER_ADMIN') return true;
+    return lists.find((list) => list.id === listId)?.access?.[permission] ?? false;
+  }
+
+  function hasActivityRight(listId: string, activityId: string) {
+    if (user?.role === 'SUPER_ADMIN') return true;
+    return (
+      lists
+        .find((list) => list.id === listId)
+        ?.activities.find((activity) => activity.id === activityId)
+        ?.access?.canManageActivity ?? false
+    );
+  }
+
   function updateListTitle(listId: string, title: string) {
+    if (!hasListRight(listId, 'canManageTask')) return;
     setLists((current) =>
       current.map((list) => (list.id === listId ? { ...list, title } : list)),
     );
   }
 
   function addActivity(listId: string, title: string) {
+    if (!hasListRight(listId, 'canCreateActivities')) return;
     setLists((current) =>
       current.map((list) =>
         list.id === listId
-          ? { ...list, activities: [...list.activities, { id: crypto.randomUUID(), title }] }
+          ? {
+              ...list,
+              activities: [
+                ...list.activities,
+                { id: crypto.randomUUID(), title, access: { canManageActivity: true } },
+              ],
+            }
           : list,
       ),
     );
   }
 
   function removeActivity(listId: string, activityId: string) {
+    if (!hasActivityRight(listId, activityId)) return;
     setLists((current) =>
       current.map((list) =>
         list.id === listId
@@ -1268,6 +1738,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     activityId: string,
     update: (activity: TaskActivity) => TaskActivity,
   ) {
+    if (!hasActivityRight(listId, activityId)) return;
     setLists((current) =>
       current.map((list) =>
         list.id === listId
@@ -1295,15 +1766,6 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       ...activity,
       description: undefined,
       descriptionHtml: descriptionHtml || undefined,
-    }));
-  }
-
-  function updateActivityAssignees(listId: string, activityId: string, assigneeIds: string[]) {
-    const uniqueAssigneeIds = Array.from(new Set(assigneeIds));
-    updateActivity(listId, activityId, (activity) => ({
-      ...activity,
-      assigneeId: undefined,
-      assigneeIds: uniqueAssigneeIds.length > 0 ? uniqueAssigneeIds : undefined,
     }));
   }
 
@@ -1377,25 +1839,49 @@ export function TaskListsBoard({ userId }: { userId: string }) {
   }
 
   function updateListColor(listId: string, color: TaskColor) {
+    if (!hasListRight(listId, 'canManageTask')) return;
     setLists((current) =>
-      current.map((list) => (list.id === listId ? { ...list, color } : list)),
+      current.map((list) =>
+        list.id === listId ? { ...list, color, customColor: undefined } : list,
+      ),
+    );
+  }
+
+  function updateListCustomColor(listId: string, customColor: string) {
+    if (!hasListRight(listId, 'canManageTask') || !isHexColor(customColor)) return;
+    setLists((current) =>
+      current.map((list) => (list.id === listId ? { ...list, customColor } : list)),
     );
   }
 
   function duplicateList(listId: string) {
+    if (!hasListRight(listId, 'canManageTask')) return;
     setLists((current) => {
       const index = current.findIndex((list) => list.id === listId);
       if (index < 0) return current;
 
       const source = current[index];
       const duplicate: CustomTaskList = {
-        ...source,
         id: crypto.randomUUID(),
+        copySourceId: source.id,
         title: `${source.title.trim() || 'Untitled task'} (copy)`,
-        activities: source.activities.map((activity) => ({
+        activities: source.activities.map(({
+          id: sourceActivityId,
+          access: _access,
+          permissions: _permissions,
+          ...activity
+        }) => ({
           ...activity,
           id: crypto.randomUUID(),
+          copySourceActivityId: sourceActivityId,
+          access: { canManageActivity: true },
         })),
+        color: source.color,
+        customColor: source.customColor,
+        access: {
+          canCreateActivities: user?.role !== 'USER',
+          canManageTask: true,
+        },
       };
 
       return [...current.slice(0, index + 1), duplicate, ...current.slice(index + 1)];
@@ -1403,11 +1889,116 @@ export function TaskListsBoard({ userId }: { userId: string }) {
   }
 
   function deleteList(listId: string) {
+    if (!hasListRight(listId, 'canManageTask')) return;
     setLists((current) => current.filter((list) => list.id !== listId));
+  }
+
+  function updateActivityPermission(
+    listId: string,
+    activityIdToUpdate: string,
+    userIdToUpdate: string,
+    allowed: boolean,
+  ) {
+    if (!canManageActivityPermissions) return;
+    setLists((current) =>
+      current.map((list) => {
+        if (list.id !== listId) return list;
+        const isTaskPermissionHolder =
+          list.permissions?.some(
+            (permission) => permission.userId === userIdToUpdate && permission.canManageTask,
+          ) ||
+          (list.ownerId === userIdToUpdate &&
+            assignableUsers.some(
+              (candidate) => candidate.id === userIdToUpdate && candidate.role === 'ADMIN',
+            ));
+        return {
+          ...list,
+          activities: list.activities.map((activity) => {
+            if (activity.id !== activityIdToUpdate) return activity;
+            const permissions = activity.permissions ?? [];
+            const nextPermissions = permissions.filter((entry) => entry.userId !== userIdToUpdate);
+            if (allowed && !isTaskPermissionHolder) {
+              nextPermissions.push({ userId: userIdToUpdate, canManageActivity: true });
+            }
+            return { ...activity, permissions: nextPermissions };
+          }),
+        };
+      }),
+    );
+  }
+
+  function updateTaskPermission(
+    listId: string,
+    userIdToUpdate: string,
+    allowed: boolean,
+  ) {
+    if (!canManageActivityPermissions) return;
+    setLists((current) =>
+      current.map((list) => {
+        if (list.id !== listId) return list;
+        const permissions = (list.permissions ?? []).filter(
+          (entry) => entry.userId !== userIdToUpdate,
+        );
+        if (allowed) permissions.push({ userId: userIdToUpdate, canManageTask: true });
+        return {
+          ...list,
+          permissions,
+          activities: list.activities.map((activity) => ({
+            ...activity,
+            permissions: activity.permissions?.filter(
+              (entry) => entry.userId !== userIdToUpdate,
+            ),
+          })),
+        };
+      }),
+    );
   }
 
   function updateActivityOrders(orderByList: Record<string, string[]>) {
     setLists((current) => {
+      const sourceByActivity = new Map<string, { listId: string; activity: TaskActivity }>();
+      current.forEach((list) =>
+        list.activities.forEach((activity) =>
+          sourceByActivity.set(activity.id, { listId: list.id, activity }),
+        ),
+      );
+      const destinationByActivity = new Map<string, string>();
+      for (const destination of current) {
+        const nextIds = orderByList[destination.id] ?? destination.activities.map((item) => item.id);
+        for (const activityId of nextIds) {
+          if (!sourceByActivity.has(activityId) || destinationByActivity.has(activityId)) return current;
+          destinationByActivity.set(activityId, destination.id);
+        }
+      }
+      if (destinationByActivity.size !== sourceByActivity.size) return current;
+
+      if (user?.role !== 'SUPER_ADMIN') {
+        for (const [activityId, source] of sourceByActivity) {
+          if (
+            destinationByActivity.get(activityId) !== source.listId &&
+            !source.activity.access?.canManageActivity
+          ) {
+            return current;
+          }
+        }
+        for (const list of current) {
+          const unchangedRestrictedOrder = (activityIds: string[]) =>
+            activityIds.filter((activityId) => {
+              const source = sourceByActivity.get(activityId);
+              return source?.listId === list.id && !source.activity.access?.canManageActivity;
+            });
+          const currentRestrictedOrder = unchangedRestrictedOrder(
+            list.activities.map((activity) => activity.id),
+          );
+          const nextRestrictedOrder = unchangedRestrictedOrder(
+            orderByList[list.id] ?? list.activities.map((activity) => activity.id),
+          );
+          if (JSON.stringify(currentRestrictedOrder) !== JSON.stringify(nextRestrictedOrder)) {
+            return current;
+          }
+        }
+      }
+
       const activitiesById = new Map(
         current.flatMap((list) => list.activities.map((activity) => [activity.id, activity] as const)),
       );
@@ -1430,29 +2021,78 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-mm-text">My task lists</h2>
+          <h2 className="text-lg font-semibold text-mm-text">Shared task lists</h2>
           <p className="mt-1 text-sm text-mm-muted">
-            Create a task, then group its activities inside. Lists are saved in this browser for your account.
+            Everyone with task access can see this board. Super Admins assign permissions in each activity’s settings.
           </p>
+          {boardLoaded && !boardSaveError && (
+            <p className="mt-1 text-xs text-mm-muted" role="status" aria-live="polite">
+              {JSON.stringify(lists) === lastSavedListsRef.current
+                ? 'All changes saved'
+                : 'Saving shared board…'}
+            </p>
+          )}
         </div>
-        <Button
-          type="button"
-          onClick={addList}
-          className="inline-flex items-center gap-2 rounded-lg bg-mm-accent px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-        >
-          <Plus size={17} strokeWidth={2.5} aria-hidden="true" />
-          Add task
-        </Button>
+        {canCreateTaskLists && (
+          <Button
+            type="button"
+            onClick={addList}
+            disabled={!boardLoaded || Boolean(boardSaveError)}
+            className="inline-flex items-center gap-2 rounded-lg bg-mm-accent px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+          >
+            <Plus size={17} strokeWidth={2.5} aria-hidden="true" />
+            Add task
+          </Button>
+        )}
       </div>
 
-      {lists.length === 0 ? (
+      {!boardLoaded && boardQuery.isError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <span>Could not load the shared task board. {boardQuery.error instanceof Error ? boardQuery.error.message : ''}</span>
+          <Button
+            type="button"
+            onClick={() => void boardQuery.refetch()}
+            className="rounded-md border border-red-300 bg-white px-3 py-2 font-medium text-red-900 transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
+          >
+            Retry
+          </Button>
+        </div>
+      ) : !boardLoaded ? (
+        <p className="rounded-lg border border-mm-border bg-mm-surface px-4 py-3 text-sm text-mm-muted" role="status">
+          Loading the shared task board…
+        </p>
+      ) : boardSaveError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>Changes could not be saved: {boardSaveError}</span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              onClick={() => void retrySharedBoardSave()}
+              className="rounded-md border border-amber-500 bg-amber-100 px-3 py-2 font-medium text-amber-950 transition-colors hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-800"
+            >
+              Retry save
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void reloadSharedBoard()}
+              className="rounded-md border border-amber-400 bg-white px-3 py-2 font-medium text-amber-950 transition-colors hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-800"
+            >
+              Reload board
+            </Button>
+          </div>
+        </div>
+      ) : lists.length === 0 ? (
         <div className="rounded-xl border border-dashed border-mm-border bg-mm-surface px-6 py-12 text-center">
           <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-mm-bg text-mm-muted">
             <Plus size={20} aria-hidden="true" />
           </div>
-          <h3 className="mt-3 text-sm font-semibold text-mm-text">Start your first task list</h3>
+          <h3 className="mt-3 text-sm font-semibold text-mm-text">
+            {canCreateTaskLists ? 'Start your first task list' : 'No task lists yet'}
+          </h3>
           <p className="mt-1 text-sm text-mm-muted">
-            Give it a title and add the activities that move it forward.
+            {canCreateTaskLists
+              ? 'Give it a title and add the activities that move it forward.'
+              : 'Ask an admin to create a task list for the team.'}
           </p>
         </div>
       ) : (
@@ -1476,6 +2116,13 @@ export function TaskListsBoard({ userId }: { userId: string }) {
           listLabels={Object.fromEntries(
             lists.map((list, index) => [list.id, list.title || `Task ${index + 1}`]),
           )}
+          disabledKeys={lists
+            .flatMap((list) =>
+              list.activities
+                .filter((activity) => !activity.access?.canManageActivity && user?.role !== 'SUPER_ADMIN')
+                .map((activity) => activity.id),
+            )}
+          canCreateInLists={lists.map((list) => list.id)}
           onValueChange={updateActivityOrders}
           className="contents"
         >
@@ -1510,6 +2157,17 @@ export function TaskListsBoard({ userId }: { userId: string }) {
             lists.map((list) => [list.id, list.title || 'Untitled task']),
           )}
           onValueChange={(order) => {
+            if (user?.role === 'USER') return;
+            if (user?.role === 'ADMIN') {
+              const lockedListIds = new Set(
+                lists.filter((list) => !list.access?.canManageTask).map((list) => list.id),
+              );
+              const currentLockedOrder = lists
+                .map((list) => list.id)
+                .filter((id) => lockedListIds.has(id));
+              const nextLockedOrder = order.filter((id) => lockedListIds.has(id));
+              if (JSON.stringify(currentLockedOrder) !== JSON.stringify(nextLockedOrder)) return;
+            }
             setLists((current) => {
               const byId = new Map(current.map((list) => [list.id, list]));
               return order.flatMap((id) => {
@@ -1533,6 +2191,9 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                 <TaskListReorderItem
                   key={list.id}
                   value={list.id}
+                  canReorder={
+                    user?.role !== 'USER' && (list.access?.canManageTask ?? false)
+                  }
                   className="task-list-reorder-item"
                 >
                   <div className="task-list-reorder-position h-full w-full">
@@ -1546,7 +2207,6 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                       onRemoveActivity={removeActivity}
                       onActivityTitleChange={updateActivityTitle}
                       onActivityDescriptionChange={updateActivityDescription}
-                      onActivityAssigneeChange={updateActivityAssignees}
                       onActivityPriorityChange={updateActivityPriority}
                       onActivityCompletionChange={updateActivityCompletion}
                       onActivityLabelChange={updateActivityLabel}
@@ -1555,11 +2215,20 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                       onActivityDeadlineTimeChange={updateActivityDeadlineTime}
                       onActivityLabelColorChange={updateActivityLabelColor}
                       onActivityCustomLabelColorChange={updateActivityCustomLabelColor}
+                      onActivityPermissionChange={updateActivityPermission}
+                      onTaskPermissionChange={updateTaskPermission}
                       onColorChange={updateListColor}
+                      onCustomColorChange={updateListCustomColor}
                       onDuplicate={duplicateList}
                       onDelete={deleteList}
                       assignableUsers={assignableUsers}
-                      canAssignUsers={canAssignUsers}
+                      canManageActivityPermissions={canManageActivityPermissions}
+                      canManageTaskPermissions={canManageActivityPermissions}
+                      canCreateActivities={list.access?.canCreateActivities ?? false}
+                      canManageTask={list.access?.canManageTask ?? false}
+                      canReorderTask={
+                        user?.role !== 'USER' && (list.access?.canManageTask ?? false)
+                      }
                       isLoadingAssignableUsers={isLoadingAssignableUsers}
                       isAssignableUsersError={isAssignableUsersError}
                     />

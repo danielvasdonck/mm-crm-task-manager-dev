@@ -35,6 +35,7 @@ const taskListReorder = definePrimitive({
       key: 'value',
       draft: 'moving',
       orientation: () => 'horizontal',
+      disabled: (item) => item.props.canReorder === false,
       label: (key) => context.options().labels?.[key],
       set: (value, details) => change('value', value, details),
     });
@@ -113,13 +114,13 @@ const taskListReorder = definePrimitive({
     root: slot<{}, { order: string[] }>({
       state: (state, part) => ({ order: part.api.reorder.order(state) }),
       attrs: () => ({
-        'aria-label': 'My task lists',
+        'aria-label': 'Shared task lists',
         'aria-describedby': 'task-list-reorder-help',
         'data-task-list-reorder-root': '',
       }),
     }),
-    item: slot<{ value: string }>({
-      props: { value: 'string' },
+    item: slot<{ value: string; canReorder: boolean }>({
+      props: { value: 'string', canReorder: 'boolean' },
       attrs: (state, part) => ({
         'data-grabbed': part.api.reorder.dragging(state, part.key) ? '' : undefined,
         'data-moving': part.api.reorder.moving(state, part.key) ? '' : undefined,
@@ -128,10 +129,14 @@ const taskListReorder = definePrimitive({
       }),
       bind: (el, part) => part.api.reorder.bind(el, part),
     }),
-    handle: slot<{ value: string }>({
-      props: { value: { kind: 'string', from: 'item', required: true } },
+    handle: slot<{ value: string; disabled?: boolean }>({
+      props: {
+        value: { kind: 'string', from: 'item', required: true },
+        disabled: 'boolean',
+      },
       attrs: (state, part) => ({
         type: 'button',
+        disabled: part.props.disabled,
         'data-grabbed': part.api.reorder.dragging(state, part.key) ? '' : undefined,
       }),
       on: {
@@ -140,6 +145,7 @@ const taskListReorder = definePrimitive({
       },
     }),
   }),
+  agent: { actions: ['move'] },
 });
 
 const {

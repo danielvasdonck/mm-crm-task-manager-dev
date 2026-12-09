@@ -4,6 +4,22 @@ function getToken() {
   return localStorage.getItem('mm_token');
 }
 
+function getApiErrorMessage(body: string): string {
+  try {
+    const error: unknown = JSON.parse(body);
+    if (typeof error === 'object' && error !== null && 'message' in error) {
+      const message = error.message;
+      if (typeof message === 'string') return message;
+      if (Array.isArray(message) && message.every((item) => typeof item === 'string')) {
+        return message.join(', ');
+      }
+    }
+  } catch {
+    return body;
+  }
+  return body;
+}
+
 export type ApiOptions = RequestInit & { skipAuthRedirect?: boolean };
 
 export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
@@ -24,7 +40,7 @@ export async function api<T>(path: string, options?: ApiOptions): Promise<T> {
     }
     throw new Error('Unauthorized');
   }
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new Error(getApiErrorMessage(await res.text()));
   return res.json();
 }
 

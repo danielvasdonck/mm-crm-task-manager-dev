@@ -22,6 +22,8 @@ type TaskActivityTransferOptions = {
   ) => void;
   labels?: Record<string, string>;
   listLabels?: Record<string, string>;
+  disabledKeys?: string[];
+  canCreateInLists?: string[];
 };
 
 const taskActivityTransfer = definePrimitive({
@@ -31,6 +33,8 @@ const taskActivityTransfer = definePrimitive({
     onValueChange: 'callback',
     labels: 'value',
     listLabels: 'value',
+    disabledKeys: 'list',
+    canCreateInLists: 'list',
   },
   controlled: ['value'],
   state: (options: TaskActivityTransferOptions) => ({
@@ -43,6 +47,13 @@ const taskActivityTransfer = definePrimitive({
     const transfer = createTransfer(context, {
       key: 'value',
       draft: 'moving',
+      disabled: (key) => context.options().disabledKeys?.includes(key) ?? false,
+      accepts: (key, targetList) => {
+        const lists = context.options().value ?? {};
+        const sourceList = Object.entries(lists).find(([, keys]) => keys.includes(key))?.[0];
+        if (sourceList === targetList) return true;
+        return context.options().canCreateInLists?.includes(targetList) ?? true;
+      },
       label: (key) => context.options().labels?.[key],
       listLabel: (key) => context.options().listLabels?.[key],
       set: (value, details) => change('value', value, details),
@@ -71,15 +82,19 @@ const taskActivityTransfer = definePrimitive({
       }),
       bind: (el, part) => part.api.transfer.bindItem(el, part.key),
     }),
-    handle: slot<{ value: string }>({
-      props: { value: { kind: 'string', from: 'item', required: true } },
-      attrs: () => ({ type: 'button' }),
+    handle: slot<{ value: string; disabled?: boolean }>({
+      props: {
+        value: { kind: 'string', from: 'item', required: true },
+        disabled: 'boolean',
+      },
+      attrs: (_state, part) => ({ type: 'button', disabled: part.props.disabled }),
       on: {
         pointerdown: (event, { api, key }) => api.transfer.pointerdown(event, key),
         keydown: (event, { api, key }) => api.transfer.keydown(event, key),
       },
     }),
   }),
+  agent: { actions: ['move'] },
 });
 
 const {

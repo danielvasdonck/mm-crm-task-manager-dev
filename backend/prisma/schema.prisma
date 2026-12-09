@@ -57,6 +57,7 @@ model User {
   approvedResearchBriefs ResearchBrief[]  @relation("ApprovedResearchBriefs")
   approvedAnalyses       DiscoveryAnalysis[] @relation("ApprovedAnalyses")
   knowledgeChatThreads KnowledgeChatThread[]
+  customTaskListPermissions CustomTaskListPermission[]
 
 
 }
@@ -829,4 +830,24 @@ model KnowledgeChatMessage {
   createdAt DateTime            @default(now())
 
   @@index([threadId, createdAt])
+}
+
+model CustomTaskBoard {
+  id        String   @id @default("shared")
+  lists     Json     @default("[]")
+  revision  Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model CustomTaskListPermission {
+  listId              String
+  userId              String
+  canCreateActivities Boolean  @default(false)
+  canEditActivities   Boolean  @default(false)
+  canDeleteActivities Boolean  @default(false)
+  updatedAt           DateTime @updatedAt
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([listId, userId])
+  @@index([userId])
 }

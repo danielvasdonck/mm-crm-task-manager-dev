@@ -19,6 +19,15 @@ export class TaskBoardController {
     return this.taskBoardService.getBoard(req.user.userId, req.user.role);
   }
 
+  @Get('assignable-users')
+  @RequirePermissions(Permission.TASKS_READ)
+  getAssignableActivityUsers(@Req() req: AuthRequest) {
+    return this.taskBoardService.getAssignableActivityUsers(
+      req.user.userId,
+      req.user.role,
+    );
+  }
+
   @Put()
   @RequirePermissions(Permission.TASKS_READ)
   replaceBoard(@Req() req: AuthRequest, @Body() dto: ReplaceTaskBoardDto) {

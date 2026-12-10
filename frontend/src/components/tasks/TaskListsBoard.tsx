@@ -1,14 +1,15 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronLeft, ChevronRight, Copy, GripVertical, Info, Plus, Settings2, Trash2, X } from 'lucide-react';
-import { getAssignableUsers } from '../../api/assigned-tasks';
-import type { AuthUser } from '../../api/auth';
+import { Check, ChevronLeft, ChevronRight, Copy, Folder, GripVertical, Info, Pencil, Plus, Settings2, Trash2, X } from 'lucide-react';
 import {
+  getTaskActivityAssignees,
   getTaskBoard,
   replaceTaskBoard,
+  type TaskActivityAssignee,
   type TaskActivityPermission,
   type TaskListPermission,
   type TaskListAccess,
+  type TaskGroup,
 } from '../../api/task-board';
 import { useAuth } from '../../contexts/AuthContext';
 const ActivityDescriptionEditor = lazy(() =>
@@ -57,12 +58,24 @@ type TaskActivityLabel = {
   customColor?: string;
 };
 
+type ActivityRosterPerson = {
+  userId: string;
+  name: string;
+  role: TaskActivityAssignee['role'];
+};
+
+type ActivityPermissionRosterPerson = ActivityRosterPerson & {
+  source: 'task' | 'activity';
+};
+
 type TaskActivity = {
   id: string;
   title: string;
   description?: string;
   descriptionHtml?: string;
   assigneeIds?: string[];
+  assigneeRoster?: ActivityRosterPerson[];
+  permissionRoster?: ActivityPermissionRosterPerson[];
   /** Legacy single assignment, migrated to assigneeIds when loading saved boards. */
   assigneeId?: string;
   label?: TaskActivityLabel;
@@ -83,10 +96,13 @@ type CustomTaskList = {
   color?: TaskColor;
   customColor?: string;
   ownerId?: string;
+  groupId?: string | null;
   permissions?: TaskListPermission[];
   copySourceId?: string;
   access?: TaskListAccess;
 };
+
+const UNGROUPED_TASK_GROUP = '__ungrouped__';
 
 const TASK_COLOR_OPTIONS: { value: TaskColor; label: string; className: string }[] = [
   { value: 'stone', label: 'Stone', className: 'bg-stone-400' },
@@ -490,7 +506,7 @@ function ActivityPermissionsSettings({
   activityIndex: number;
   taskPermissions: TaskListPermission[];
   taskOwnerId?: string;
-  users: Omit<AuthUser, 'permissions'>[];
+  users: TaskActivityAssignee[];
   isLoading: boolean;
   isError: boolean;
   canManage: boolean;
@@ -502,19 +518,25 @@ function ActivityPermissionsSettings({
   ) => void;
 }) {
   const assignableUsers = users.filter((candidate) => candidate.role !== 'SUPER_ADMIN');
-  const inheritedIds = new Set(
-    taskPermissions
-      .filter((permission) => permission.canManageTask)
-      .map((permission) => permission.userId),
-  );
+  const taskPermissionByUser = new Map(taskPermissions.map((permission) => [permission.userId, permission]));
   const taskOwner = assignableUsers.find(
     (candidate) => candidate.id === taskOwnerId && candidate.role === 'ADMIN',
   );
-  if (taskOwner) inheritedIds.add(taskOwner.id);
-  const inheritedUsers = assignableUsers.filter((candidate) => inheritedIds.has(candidate.id));
+  const taskManagers = assignableUsers.filter((candidate) => {
+    const override = taskPermissionByUser.get(candidate.id);
+    if (override) return override.canManageTask;
+    return candidate.id === taskOwner?.id;
+  });
+  const taskManagerIds = new Set(taskManagers.map((candidate) => candidate.id));
+  const inheritedUsers = taskManagers.filter(
+    (candidate) =>
+      !activity.permissions?.some(
+        (permission) => permission.userId === candidate.id && !permission.canManageActivity,
+      ),
+  );
   const assignedUsers = assignableUsers.filter(
     (candidate) =>
-      !inheritedIds.has(candidate.id) &&
+      !taskManagerIds.has(candidate.id) &&
       activity.permissions?.some(
         (permission) => permission.userId === candidate.id && permission.canManageActivity,
       ),
@@ -558,14 +580,24 @@ function ActivityPermissionsSettings({
                   {inheritedUsers.map((candidate) => (
                     <div
                       key={candidate.id}
-                      className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2"
+                      className="flex items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2"
                     >
-                      <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
-                      <p className="text-xs text-mm-muted">
-                        {candidate.id === taskOwner?.id
-                          ? 'Has access through task ownership.'
-                          : 'Has permissions through this task.'}
-                      </p>
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
+                        <p className="text-xs text-mm-muted">
+                          {candidate.id === taskOwner?.id
+                            ? 'Has access through task ownership.'
+                            : 'Has permissions through this task.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onPermissionChange(listId, activity.id, candidate.id, false)}
+                        aria-label={`Revoke ${candidate.name}'s access to this activity`}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-mm-muted transition-colors hover:bg-white hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -591,7 +623,8 @@ function ActivityPermissionsSettings({
                   </button>
                 </div>
               ))}
-              {inheritedUsers.length === 0 && assignedUsers.length === 0 && (
+              {inheritedUsers.length === 0 &&
+                assignedUsers.length === 0 && (
                 <p className="rounded-md border border-dashed border-mm-border px-2.5 py-3 text-xs text-mm-muted">
                   No people added yet.
                 </p>
@@ -618,9 +651,135 @@ function ActivityPermissionsSettings({
           </div>
         )
       ) : (
-        <p className="rounded-md border border-dashed border-mm-border bg-white px-3 py-3 text-sm text-mm-muted">
-          A Super Admin manages permissions for this activity.
+        <div className="space-y-2 rounded-lg border border-mm-border bg-white p-3">
+          <h4 className="text-sm font-semibold text-mm-text">People who can manage this activity</h4>
+          {activity.permissionRoster?.length ? (
+            activity.permissionRoster.map((candidate) => (
+              <div
+                key={candidate.userId}
+                className="flex items-center justify-between gap-2 rounded-md border border-mm-border bg-mm-bg px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="break-words text-sm font-medium text-mm-text">{candidate.name}</p>
+                  <p className="text-xs text-mm-muted">
+                    {candidate.source === 'task'
+                      ? 'Has permissions through this task.'
+                      : 'Has direct permission for this activity.'}
+                  </p>
+                </div>
+                <span className="shrink-0 text-xs text-mm-muted">
+                  {candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'}
+                </span>
+              </div>
+            ))
+          ) : (
+            <p className="rounded-md border border-dashed border-mm-border px-2.5 py-3 text-xs text-mm-muted">
+              No one currently has permission to manage this activity.
+            </p>
+          )}
+          <p className="text-xs text-mm-muted">Only a Super Admin can change these permissions.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ActivityAssignmentsSettings({
+  listId,
+  activity,
+  users,
+  isLoading,
+  isError,
+  canManage,
+  onAssignmentChange,
+}: {
+  listId: string;
+  activity: TaskActivity;
+  users: TaskActivityAssignee[];
+  isLoading: boolean;
+  isError: boolean;
+  canManage: boolean;
+  onAssignmentChange: (
+    listId: string,
+    activityId: string,
+    userId: string,
+    assigned: boolean,
+  ) => void;
+}) {
+  const activityName = activity.title || 'Untitled activity';
+  const assignedIds = new Set(activity.assigneeIds ?? []);
+  const usersById = new Map(users.map((candidate) => [candidate.id, candidate]));
+  const rosterById = new Map((activity.assigneeRoster ?? []).map((candidate) => [candidate.userId, candidate]));
+  const assignedUsers = [...assignedIds].flatMap((userId) => {
+    const user = usersById.get(userId);
+    if (user) return [user];
+    const rosterPerson = rosterById.get(userId);
+    return rosterPerson
+      ? [{ id: rosterPerson.userId, name: rosterPerson.name, role: rosterPerson.role }]
+      : [];
+  });
+  const availableUsers = users.filter((candidate) => !assignedIds.has(candidate.id));
+
+  return (
+    <section className="space-y-4 rounded-xl border border-mm-border bg-mm-bg p-4 shadow-sm">
+      <div>
+        <h3 className="text-sm font-semibold text-mm-text">Assigned people</h3>
+        <p className="mt-1 text-xs text-mm-muted">
+          Assigning someone relates them to this activity. It does not grant permission to edit it.
         </p>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {assignedUsers.length > 0 ? (
+          assignedUsers.map((candidate) => (
+            <span
+              key={candidate.id}
+              className="inline-flex max-w-full items-center gap-1 rounded-full border border-mm-border bg-white py-1 pl-2.5 pr-1 text-xs text-mm-text"
+              title={candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'}
+            >
+              <span className="truncate">{candidate.name}</span>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => onAssignmentChange(listId, activity.id, candidate.id, false)}
+                  aria-label={`Remove ${candidate.name} from ${activityName}`}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-mm-muted transition-colors hover:bg-mm-bg hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          ))
+        ) : (
+          <p className="text-xs text-mm-muted">No people assigned yet.</p>
+        )}
+      </div>
+      {canManage && (
+        isLoading ? (
+          <p className="text-xs text-mm-muted">Loading people you can assign…</p>
+        ) : isError ? (
+          <p className="text-xs text-red-700">Could not load people you can assign.</p>
+        ) : users.length === 0 ? (
+          <p className="text-xs text-mm-muted">No active admins or team users are available.</p>
+        ) : (
+          <select
+            value=""
+            aria-label={`Assign a person to ${activityName}`}
+            onChange={(event) => {
+              if (event.currentTarget.value) {
+                onAssignmentChange(listId, activity.id, event.currentTarget.value, true);
+              }
+            }}
+            disabled={availableUsers.length === 0}
+            className="h-9 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="">+ Assign a person</option>
+            {availableUsers.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name} ({candidate.role === 'ADMIN' ? 'Agency Admin' : 'Team User'})
+              </option>
+            ))}
+          </select>
+        )
       )}
     </section>
   );
@@ -635,7 +794,7 @@ function TaskPermissionsSettings({
   onPermissionChange,
 }: {
   list: CustomTaskList;
-  users: Omit<AuthUser, 'permissions'>[];
+  users: TaskActivityAssignee[];
   isLoading: boolean;
   isError: boolean;
   canManage: boolean;
@@ -645,14 +804,20 @@ function TaskPermissionsSettings({
   const taskOwner = assignableUsers.find(
     (candidate) => candidate.id === list.ownerId && candidate.role === 'ADMIN',
   );
-  const assignedUsers = assignableUsers.filter((candidate) =>
-    list.permissions?.some(
-      (permission) => permission.userId === candidate.id && permission.canManageTask,
-    ),
+  const ownerOverride = list.permissions?.find(
+    (permission) => permission.userId === taskOwner?.id,
+  );
+  const ownerAccessRevoked = Boolean(taskOwner && ownerOverride?.canManageTask === false);
+  const assignedUsers = assignableUsers.filter(
+    (candidate) =>
+      candidate.id !== taskOwner?.id &&
+      list.permissions?.some(
+        (permission) => permission.userId === candidate.id && permission.canManageTask,
+      ),
   );
   const assignedIds = new Set([
     ...assignedUsers.map((candidate) => candidate.id),
-    ...(taskOwner ? [taskOwner.id] : []),
+    ...(taskOwner && !ownerAccessRevoked ? [taskOwner.id] : []),
   ]);
   const availableUsers = assignableUsers.filter((candidate) => !assignedIds.has(candidate.id));
 
@@ -680,10 +845,20 @@ function TaskPermissionsSettings({
               </p>
             </div>
             <div className="space-y-2">
-              {taskOwner && (
-                <div className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2">
-                  <p className="break-words text-sm font-medium text-mm-text">{taskOwner.name}</p>
-                  <p className="text-xs text-mm-muted">Task owner has automatic permissions.</p>
+              {taskOwner && !ownerAccessRevoked && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium text-mm-text">{taskOwner.name}</p>
+                    <p className="text-xs text-mm-muted">Task owner has automatic permissions.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPermissionChange(list.id, taskOwner.id, false)}
+                    aria-label={`Revoke ${taskOwner.name}'s task permissions`}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-mm-muted transition-colors hover:bg-white hover:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
                 </div>
               )}
               {assignedUsers.map((candidate) => (
@@ -707,7 +882,7 @@ function TaskPermissionsSettings({
                   </button>
                 </div>
               ))}
-              {assignedUsers.length === 0 && (
+              {assignedUsers.length === 0 && !taskOwner && (
                 <p className="rounded-md border border-dashed border-mm-border px-2.5 py-3 text-xs text-mm-muted">
                   No additional people added yet.
                 </p>
@@ -745,6 +920,7 @@ function TaskPermissionsSettings({
 function TaskListCard({
   list,
   activities,
+  groups,
   index,
   currentDate,
   onTitleChange,
@@ -761,9 +937,11 @@ function TaskListCard({
   onActivityLabelColorChange,
   onActivityCustomLabelColorChange,
   onActivityPermissionChange,
+  onActivityAssigneeChange,
   onTaskPermissionChange,
   onColorChange,
   onCustomColorChange,
+  onGroupChange,
   onDuplicate,
   onDelete,
   assignableUsers,
@@ -777,6 +955,7 @@ function TaskListCard({
 }: {
   list: CustomTaskList;
   activities: TaskActivity[];
+  groups: TaskGroup[];
   index: number;
   currentDate: Date;
   onTitleChange: (id: string, title: string) => void;
@@ -798,12 +977,19 @@ function TaskListCard({
     userId: string,
     allowed: boolean,
   ) => void;
+  onActivityAssigneeChange: (
+    listId: string,
+    activityId: string,
+    userId: string,
+    assigned: boolean,
+  ) => void;
   onTaskPermissionChange: (listId: string, userId: string, allowed: boolean) => void;
   onColorChange: (listId: string, color: TaskColor) => void;
   onCustomColorChange: (listId: string, color: string) => void;
+  onGroupChange: (listId: string, groupId: string | null) => void;
   onDuplicate: (listId: string) => void;
   onDelete: (listId: string) => void;
-  assignableUsers: Omit<AuthUser, 'permissions'>[];
+  assignableUsers: TaskActivityAssignee[];
   canManageActivityPermissions: boolean;
   canManageTaskPermissions: boolean;
   canCreateActivities: boolean;
@@ -890,6 +1076,7 @@ function TaskListCard({
   return (
     <article
       ref={taskPanelRef}
+      data-task-list-id={list.id}
       className="h-full w-full overflow-hidden rounded-xl border border-mm-border bg-mm-surface shadow-sm"
     >
       <TaskListReorderHandle
@@ -932,7 +1119,7 @@ function TaskListCard({
               <div className="space-y-1">
                 <DialogTitle className="text-lg font-semibold text-mm-text">Task settings</DialogTitle>
                 <DialogDescription className="text-sm text-mm-muted">
-                  Update this task, choose its bar colour, manage access, or make a copy.
+                  Update its title, bar colour, or group; manage access; or make a copy.
                 </DialogDescription>
               </div>
               <DialogClose
@@ -1005,49 +1192,70 @@ function TaskListCard({
                   </div>
                 </fieldset>
 
-                <div className="space-y-2 border-t border-mm-border pt-4">
-                  <p className="text-sm font-medium text-mm-text">Task actions</p>
-                  <DialogClose
-                    onClick={() => onDuplicate(list.id)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium text-mm-text">Task group</legend>
+                  <select
+                    value={list.groupId ?? ''}
+                    aria-label="Task group"
+                    disabled={!canManageTask}
+                    onChange={(event) =>
+                      onGroupChange(list.id, event.currentTarget.value || null)
+                    }
+                    className="h-10 w-full rounded-md border border-mm-border bg-white px-3 text-sm text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <Copy size={15} aria-hidden="true" />
-                    Copy task
-                  </DialogClose>
+                    <option value="">Ungrouped</option>
+                    {groups.map((group) => (
+                      <option key={group.id} value={group.id}>{group.name}</option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-mm-muted">Group names are managed by a Super Admin.</p>
+                </fieldset>
 
-                  <AlertDialog>
-                    <AlertDialogTrigger
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                {canManageTask && (
+                  <div className="space-y-2 border-t border-mm-border pt-4">
+                    <p className="text-sm font-medium text-mm-text">Task actions</p>
+                    <DialogClose
+                      onClick={() => onDuplicate(list.id)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
                     >
-                      <Trash2 size={15} aria-hidden="true" />
-                      Delete task
-                    </AlertDialogTrigger>
-                    <AlertDialogBackdrop />
-                    <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
-                      <div className="space-y-2">
-                        <AlertDialogTitle className="text-lg font-semibold text-mm-text">
-                          Delete this task?
-                        </AlertDialogTitle>
-                        <AlertDialogDescription className="text-sm text-mm-muted">
-                          “{list.title || `Task ${index + 1}`}” and its activities will be removed from the shared task board.
-                        </AlertDialogDescription>
-                      </div>
-                      <div className="mt-6 flex justify-end gap-2">
-                        <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
-                          Keep task
-                        </AlertDialogClose>
-                        <AlertDialogClose
-                          value="confirm"
-                          data-agent-confirm={`Deletes task ${index + 1} and all its activities from the shared task board`}
-                          onClick={() => onDelete(list.id)}
-                          className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
-                        >
-                          Delete task
-                        </AlertDialogClose>
-                      </div>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
+                      <Copy size={15} aria-hidden="true" />
+                      Copy task
+                    </DialogClose>
+
+                    <AlertDialog>
+                      <AlertDialogTrigger
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-400 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        Delete task
+                      </AlertDialogTrigger>
+                      <AlertDialogBackdrop />
+                      <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
+                        <div className="space-y-2">
+                          <AlertDialogTitle className="text-lg font-semibold text-mm-text">
+                            Delete this task?
+                          </AlertDialogTitle>
+                          <AlertDialogDescription className="text-sm text-mm-muted">
+                            “{list.title || `Task ${index + 1}`}” and its activities will be removed from the shared task board.
+                          </AlertDialogDescription>
+                        </div>
+                        <div className="mt-6 flex justify-end gap-2">
+                          <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text active:bg-white active:text-mm-text focus-visible:bg-white focus-visible:text-mm-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent">
+                            Keep task
+                          </AlertDialogClose>
+                          <AlertDialogClose
+                            value="confirm"
+                            data-agent-confirm={`Deletes task ${index + 1} and all its activities from the shared task board`}
+                            onClick={() => onDelete(list.id)}
+                            className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                          >
+                            Delete task
+                          </AlertDialogClose>
+                        </div>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                )}
               </div>
 
               <TaskPermissionsSettings
@@ -1352,18 +1560,29 @@ function TaskListCard({
                             </Suspense>
                           </Field>
                         </section>
-                        <ActivityPermissionsSettings
-                          listId={list.id}
-                          activity={activity}
-                          activityIndex={activityIndex}
-                          taskPermissions={list.permissions ?? []}
-                          taskOwnerId={list.ownerId}
-                          users={assignableUsers}
-                          isLoading={isLoadingAssignableUsers}
-                          isError={isAssignableUsersError}
-                          canManage={canManageActivityPermissions}
-                          onPermissionChange={onActivityPermissionChange}
-                        />
+                        <div className="space-y-4">
+                          <ActivityAssignmentsSettings
+                            listId={list.id}
+                            activity={activity}
+                            users={assignableUsers}
+                            isLoading={isLoadingAssignableUsers}
+                            isError={isAssignableUsersError}
+                            canManage={canManageThisActivity}
+                            onAssignmentChange={onActivityAssigneeChange}
+                          />
+                          <ActivityPermissionsSettings
+                            listId={list.id}
+                            activity={activity}
+                            activityIndex={activityIndex}
+                            taskPermissions={list.permissions ?? []}
+                            taskOwnerId={list.ownerId}
+                            users={assignableUsers}
+                            isLoading={isLoadingAssignableUsers}
+                            isError={isAssignableUsersError}
+                            canManage={canManageActivityPermissions}
+                            onPermissionChange={onActivityPermissionChange}
+                          />
+                        </div>
                       </div>
                       </fieldset>
                       {canManageThisActivity && (
@@ -1472,9 +1691,16 @@ function TaskListCard({
   );
 }
 
-export function TaskListsBoard({ userId }: { userId: string }) {
+export function TaskListsBoard({
+  userId,
+  focusTaskRequest,
+}: {
+  userId: string;
+  focusTaskRequest?: { taskId: string; requestId: number } | null;
+}) {
   const { can, user } = useAuth();
   const canManageActivityPermissions = user?.role === 'SUPER_ADMIN';
+  const canManageTaskGroups = user?.role === 'SUPER_ADMIN';
   const canCreateTaskLists = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
   const queryClient = useQueryClient();
   const boardQuery = useQuery({
@@ -1488,35 +1714,48 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     isLoading: isLoadingAssignableUsers,
     isError: isAssignableUsersError,
   } = useQuery({
-    queryKey: ['users', 'assignable'],
-    queryFn: getAssignableUsers,
-    enabled: canManageActivityPermissions,
+    queryKey: ['task-board', 'activity-assignees', user?.id],
+    queryFn: getTaskActivityAssignees,
+    enabled: can('tasks:read'),
   });
   const storageKey = `mind-melt-crm:task-lists:${userId}`;
   const [lists, setLists] = useState<CustomTaskList[]>([]);
+  const [groups, setGroups] = useState<TaskGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [isAddingGroup, setIsAddingGroup] = useState(false);
+  const [groupNameDraft, setGroupNameDraft] = useState('');
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState('');
   const [boardLoaded, setBoardLoaded] = useState(false);
   const [boardSaveError, setBoardSaveError] = useState('');
   const boardReadyRef = useRef(false);
   const boardRevisionRef = useRef<number | null>(null);
   const lastSavedListsRef = useRef('');
+  const lastSavedGroupsRef = useRef('');
   const latestListsRef = useRef(lists);
+  const latestGroupsRef = useRef(groups);
   const saveTimerRef = useRef<number | null>(null);
   const saveBusyRef = useRef(false);
   const saveQueuedRef = useRef(false);
   const saveBlockedRef = useRef(false);
   const saveLatestBoardRef = useRef<() => Promise<void>>(async () => {});
   latestListsRef.current = lists;
+  latestGroupsRef.current = groups;
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const taskBoardScrollRef = useRef<HTMLDivElement>(null);
   const [hasMoreTasksToLeft, setHasMoreTasksToLeft] = useState(false);
   const [hasMoreTasksToRight, setHasMoreTasksToRight] = useState(false);
+  const handledTaskFocusRequestRef = useRef<number | null>(null);
+  const scrolledTaskFocusRequestRef = useRef<number | null>(null);
 
   useEffect(() => {
     const remoteBoard = boardQuery.data;
     if (!remoteBoard) return;
 
     const remoteLists = remoteBoard.lists;
+    const remoteGroups = remoteBoard.groups ?? [];
     const remoteSignature = JSON.stringify(remoteLists);
+    const remoteGroupsSignature = JSON.stringify(remoteGroups);
 
     if (!boardReadyRef.current) {
       boardRevisionRef.current = remoteBoard.revision;
@@ -1537,19 +1776,32 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       const initialLists = [...remoteLists, ...legacyLists];
       boardReadyRef.current = true;
       lastSavedListsRef.current = remoteSignature;
+      lastSavedGroupsRef.current = remoteGroupsSignature;
       setBoardLoaded(true);
       setLists(initialLists);
+      setGroups(remoteGroups);
       return;
     }
 
     if (
       JSON.stringify(latestListsRef.current) === lastSavedListsRef.current &&
+      JSON.stringify(latestGroupsRef.current) === lastSavedGroupsRef.current &&
       (remoteBoard.revision !== boardRevisionRef.current ||
-        remoteSignature !== lastSavedListsRef.current)
+        remoteSignature !== lastSavedListsRef.current ||
+        remoteGroupsSignature !== lastSavedGroupsRef.current)
     ) {
       boardRevisionRef.current = remoteBoard.revision;
       lastSavedListsRef.current = remoteSignature;
+      lastSavedGroupsRef.current = remoteGroupsSignature;
       setLists(remoteLists);
+      setGroups(remoteGroups);
+      setSelectedGroupId((selected) =>
+        selected &&
+        selected !== UNGROUPED_TASK_GROUP &&
+        !remoteGroups.some((group) => group.id === selected)
+          ? null
+          : selected,
+      );
     }
   }, [boardQuery.data, canCreateTaskLists, storageKey]);
 
@@ -1561,8 +1813,13 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     }
 
     const snapshot = latestListsRef.current;
+    const groupSnapshot = latestGroupsRef.current;
     const snapshotSignature = JSON.stringify(snapshot);
-    if (snapshotSignature === lastSavedListsRef.current) return;
+    const groupSnapshotSignature = JSON.stringify(groupSnapshot);
+    if (
+      snapshotSignature === lastSavedListsRef.current &&
+      groupSnapshotSignature === lastSavedGroupsRef.current
+    ) return;
 
     saveBusyRef.current = true;
     saveQueuedRef.current = false;
@@ -1570,14 +1827,20 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       const updated = await replaceTaskBoard(
         snapshot,
         boardRevisionRef.current ?? 0,
+        groupSnapshot,
       );
       boardRevisionRef.current = updated.revision;
       lastSavedListsRef.current = JSON.stringify(updated.lists);
+      lastSavedGroupsRef.current = JSON.stringify(updated.groups ?? []);
       queryClient.setQueryData(['task-board', 'shared'], updated);
       window.localStorage.removeItem(storageKey);
       setBoardSaveError('');
-      if (JSON.stringify(latestListsRef.current) === snapshotSignature) {
+      if (
+        JSON.stringify(latestListsRef.current) === snapshotSignature &&
+        JSON.stringify(latestGroupsRef.current) === groupSnapshotSignature
+      ) {
         setLists(updated.lists);
+        setGroups(updated.groups ?? []);
       } else {
         saveQueuedRef.current = true;
       }
@@ -1598,7 +1861,10 @@ export function TaskListsBoard({ userId }: { userId: string }) {
 
   useEffect(() => {
     if (!boardLoaded || saveBlockedRef.current) return;
-    if (JSON.stringify(lists) === lastSavedListsRef.current) return;
+    if (
+      JSON.stringify(lists) === lastSavedListsRef.current &&
+      JSON.stringify(groups) === lastSavedGroupsRef.current
+    ) return;
 
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -1610,7 +1876,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     return () => {
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     };
-  }, [boardLoaded, lists, storageKey]);
+  }, [boardLoaded, groups, lists, storageKey]);
 
   function updateTaskScrollIndicator() {
     const board = taskBoardScrollRef.current;
@@ -1627,7 +1893,54 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     const observer = new ResizeObserver(updateTaskScrollIndicator);
     observer.observe(board);
     return () => observer.disconnect();
-  }, [lists.length]);
+  }, [
+    lists.length,
+    selectedGroupId,
+    JSON.stringify(lists.map((list) => [list.id, list.groupId])),
+  ]);
+
+  useEffect(() => {
+    if (!boardLoaded || !focusTaskRequest) return;
+    if (handledTaskFocusRequestRef.current === focusTaskRequest.requestId) return;
+    const task = lists.find((list) => list.id === focusTaskRequest.taskId);
+    if (!task) return;
+    handledTaskFocusRequestRef.current = focusTaskRequest.requestId;
+    const destinationGroupId =
+      task.groupId && groups.some((group) => group.id === task.groupId)
+        ? task.groupId
+        : UNGROUPED_TASK_GROUP;
+    setSelectedGroupId((selected) =>
+      selected === destinationGroupId ? selected : destinationGroupId,
+    );
+  }, [boardLoaded, focusTaskRequest?.requestId, lists.length]);
+
+  useEffect(() => {
+    if (!boardLoaded || !focusTaskRequest) return;
+    if (
+      handledTaskFocusRequestRef.current !== focusTaskRequest.requestId ||
+      scrolledTaskFocusRequestRef.current === focusTaskRequest.requestId
+    ) return;
+    const task = latestListsRef.current.find((list) => list.id === focusTaskRequest.taskId);
+    if (!task) return;
+    const destinationGroupId =
+      task.groupId && latestGroupsRef.current.some((group) => group.id === task.groupId)
+        ? task.groupId
+        : UNGROUPED_TASK_GROUP;
+    if (selectedGroupId !== destinationGroupId) return;
+
+    const board = taskBoardScrollRef.current;
+    const taskPanel = board &&
+      [...board.querySelectorAll<HTMLElement>('[data-task-list-id]')].find(
+        (element) => element.dataset.taskListId === task.id,
+      );
+    if (!taskPanel) return;
+
+    const frameId = window.requestAnimationFrame(() => {
+      taskPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      scrolledTaskFocusRequestRef.current = focusTaskRequest.requestId;
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [boardLoaded, focusTaskRequest?.requestId, lists.length, selectedGroupId]);
 
   useEffect(() => {
     const now = new Date();
@@ -1645,9 +1958,12 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       const latest = await getTaskBoard<CustomTaskList>();
       boardRevisionRef.current = latest.revision;
       lastSavedListsRef.current = JSON.stringify(latest.lists);
+      lastSavedGroupsRef.current = JSON.stringify(latest.groups ?? []);
       saveBlockedRef.current = false;
       setBoardSaveError('');
       setLists(latest.lists);
+      setGroups(latest.groups ?? []);
+      setSelectedGroupId(null);
       queryClient.setQueryData(['task-board', 'shared'], latest);
     } catch (error) {
       setBoardSaveError(
@@ -1665,6 +1981,10 @@ export function TaskListsBoard({ userId }: { userId: string }) {
 
   function addList() {
     if (!canCreateTaskLists) return;
+    const groupId =
+      selectedGroupId && selectedGroupId !== UNGROUPED_TASK_GROUP
+        ? selectedGroupId
+        : undefined;
     setLists((current) => [
       ...current,
       {
@@ -1672,12 +1992,47 @@ export function TaskListsBoard({ userId }: { userId: string }) {
         title: 'New task',
         activities: [],
         color: 'stone',
+        groupId,
         access: {
           canCreateActivities: true,
           canManageTask: true,
         },
       },
     ]);
+  }
+
+  function createTaskGroup(name: string) {
+    if (!canManageTaskGroups) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
+    const group = { id: crypto.randomUUID(), name: trimmedName };
+    setGroups((current) => [...current, group]);
+    setSelectedGroupId(group.id);
+    setGroupNameDraft('');
+    setIsAddingGroup(false);
+  }
+
+  function renameTaskGroup(groupId: string, name: string) {
+    if (!canManageTaskGroups) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
+    setGroups((current) =>
+      current.map((group) => (group.id === groupId ? { ...group, name: trimmedName } : group)),
+    );
+    setEditingGroupId(null);
+    setEditingGroupName('');
+  }
+
+  function deleteTaskGroup(groupId: string) {
+    if (!canManageTaskGroups) return;
+    setGroups((current) => current.filter((group) => group.id !== groupId));
+    setLists((current) =>
+      current.map((list) =>
+        list.groupId === groupId ? { ...list, groupId: null } : list,
+      ),
+    );
+    if (selectedGroupId === groupId) setSelectedGroupId(null);
+    if (editingGroupId === groupId) setEditingGroupId(null);
   }
 
   function hasListRight(
@@ -1751,6 +2106,22 @@ export function TaskListsBoard({ userId }: { userId: string }) {
           : list,
       ),
     );
+  }
+
+  function updateActivityAssignee(
+    listId: string,
+    activityId: string,
+    userId: string,
+    assigned: boolean,
+  ) {
+    updateActivity(listId, activityId, (activity) => {
+      const currentAssigneeIds = activity.assigneeIds ??
+        (activity.assigneeId ? [activity.assigneeId] : []);
+      const nextAssigneeIds = assigned
+        ? [...new Set([...currentAssigneeIds, userId])]
+        : currentAssigneeIds.filter((id) => id !== userId);
+      return { ...activity, assigneeId: undefined, assigneeIds: nextAssigneeIds };
+    });
   }
 
   function updateActivityTitle(listId: string, activityId: string, title: string) {
@@ -1854,6 +2225,14 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     );
   }
 
+  function updateListGroup(listId: string, groupId: string | null) {
+    if (!hasListRight(listId, 'canManageTask')) return;
+    if (groupId && !groups.some((group) => group.id === groupId)) return;
+    setLists((current) =>
+      current.map((list) => (list.id === listId ? { ...list, groupId } : list)),
+    );
+  }
+
   function duplicateList(listId: string) {
     if (!hasListRight(listId, 'canManageTask')) return;
     setLists((current) => {
@@ -1878,6 +2257,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
         })),
         color: source.color,
         customColor: source.customColor,
+        groupId: source.groupId,
         access: {
           canCreateActivities: user?.role !== 'USER',
           canManageTask: true,
@@ -1903,21 +2283,24 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     setLists((current) =>
       current.map((list) => {
         if (list.id !== listId) return list;
-        const isTaskPermissionHolder =
-          list.permissions?.some(
-            (permission) => permission.userId === userIdToUpdate && permission.canManageTask,
-          ) ||
-          (list.ownerId === userIdToUpdate &&
+        const taskOverride = list.permissions?.find(
+          (permission) => permission.userId === userIdToUpdate,
+        );
+        const isTaskPermissionHolder = taskOverride
+          ? taskOverride.canManageTask
+          : list.ownerId === userIdToUpdate &&
             assignableUsers.some(
               (candidate) => candidate.id === userIdToUpdate && candidate.role === 'ADMIN',
-            ));
+            );
         return {
           ...list,
           activities: list.activities.map((activity) => {
             if (activity.id !== activityIdToUpdate) return activity;
             const permissions = activity.permissions ?? [];
             const nextPermissions = permissions.filter((entry) => entry.userId !== userIdToUpdate);
-            if (allowed && !isTaskPermissionHolder) {
+            if (isTaskPermissionHolder && !allowed) {
+              nextPermissions.push({ userId: userIdToUpdate, canManageActivity: false });
+            } else if (!isTaskPermissionHolder && allowed) {
               nextPermissions.push({ userId: userIdToUpdate, canManageActivity: true });
             }
             return { ...activity, permissions: nextPermissions };
@@ -1940,13 +2323,21 @@ export function TaskListsBoard({ userId }: { userId: string }) {
           (entry) => entry.userId !== userIdToUpdate,
         );
         if (allowed) permissions.push({ userId: userIdToUpdate, canManageTask: true });
+        else if (
+          list.ownerId === userIdToUpdate &&
+          assignableUsers.some(
+            (candidate) => candidate.id === userIdToUpdate && candidate.role === 'ADMIN',
+          )
+        ) {
+          permissions.push({ userId: userIdToUpdate, canManageTask: false });
+        }
         return {
           ...list,
           permissions,
           activities: list.activities.map((activity) => ({
             ...activity,
             permissions: activity.permissions?.filter(
-              (entry) => entry.userId !== userIdToUpdate,
+              (entry) => entry.userId !== userIdToUpdate || !entry.canManageActivity,
             ),
           })),
         };
@@ -1954,16 +2345,26 @@ export function TaskListsBoard({ userId }: { userId: string }) {
     );
   }
 
+  function filterTaskLists(sourceLists: CustomTaskList[]) {
+    if (selectedGroupId === null) return sourceLists;
+    if (selectedGroupId === UNGROUPED_TASK_GROUP) {
+      return sourceLists.filter((list) => !list.groupId);
+    }
+    return sourceLists.filter((list) => list.groupId === selectedGroupId);
+  }
+
   function updateActivityOrders(orderByList: Record<string, string[]>) {
     setLists((current) => {
+      const visibleCurrent = filterTaskLists(current);
+      const visibleListIds = new Set(visibleCurrent.map((list) => list.id));
       const sourceByActivity = new Map<string, { listId: string; activity: TaskActivity }>();
-      current.forEach((list) =>
+      visibleCurrent.forEach((list) =>
         list.activities.forEach((activity) =>
           sourceByActivity.set(activity.id, { listId: list.id, activity }),
         ),
       );
       const destinationByActivity = new Map<string, string>();
-      for (const destination of current) {
+      for (const destination of visibleCurrent) {
         const nextIds = orderByList[destination.id] ?? destination.activities.map((item) => item.id);
         for (const activityId of nextIds) {
           if (!sourceByActivity.has(activityId) || destinationByActivity.has(activityId)) return current;
@@ -1974,14 +2375,18 @@ export function TaskListsBoard({ userId }: { userId: string }) {
 
       if (user?.role !== 'SUPER_ADMIN') {
         for (const [activityId, source] of sourceByActivity) {
-          if (
-            destinationByActivity.get(activityId) !== source.listId &&
-            !source.activity.access?.canManageActivity
-          ) {
-            return current;
+          const destinationId = destinationByActivity.get(activityId);
+          if (destinationId !== source.listId) {
+            const destination = visibleCurrent.find((list) => list.id === destinationId);
+            if (
+              !source.activity.access?.canManageActivity ||
+              !destination?.access?.canManageTask
+            ) {
+              return current;
+            }
           }
         }
-        for (const list of current) {
+        for (const list of visibleCurrent) {
           const unchangedRestrictedOrder = (activityIds: string[]) =>
             activityIds.filter((activityId) => {
               const source = sourceByActivity.get(activityId);
@@ -2000,15 +2405,21 @@ export function TaskListsBoard({ userId }: { userId: string }) {
       }
 
       const activitiesById = new Map(
-        current.flatMap((list) => list.activities.map((activity) => [activity.id, activity] as const)),
+        visibleCurrent.flatMap((list) =>
+          list.activities.map((activity) => [activity.id, activity] as const),
+        ),
       );
 
       return current.map((list) => ({
         ...list,
-        activities: (orderByList[list.id] ?? []).flatMap((activityId) => {
-          const activity = activitiesById.get(activityId);
-          return activity ? [activity] : [];
-        }),
+        ...(visibleListIds.has(list.id)
+          ? {
+              activities: (orderByList[list.id] ?? []).flatMap((activityId) => {
+                const activity = activitiesById.get(activityId);
+                return activity ? [activity] : [];
+              }),
+            }
+          : {}),
       }));
     });
   }
@@ -2016,18 +2427,20 @@ export function TaskListsBoard({ userId }: { userId: string }) {
   const activityById = new Map(
     lists.flatMap((list) => list.activities.map((activity) => [activity.id, activity] as const)),
   );
+  const visibleLists = filterTaskLists(lists);
+  const manageableTaskIds = new Set(
+    visibleLists.filter((list) => list.access?.canManageTask).map((list) => list.id),
+  );
+  const ungroupedTaskCount = lists.filter((list) => !list.groupId).length;
 
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-mm-text">Shared task lists</h2>
-          <p className="mt-1 text-sm text-mm-muted">
-            Everyone with task access can see this board. Super Admins assign permissions in each activity’s settings.
-          </p>
           {boardLoaded && !boardSaveError && (
-            <p className="mt-1 text-xs text-mm-muted" role="status" aria-live="polite">
-              {JSON.stringify(lists) === lastSavedListsRef.current
+            <p className="text-xs text-mm-muted" role="status" aria-live="polite">
+              {JSON.stringify(lists) === lastSavedListsRef.current &&
+              JSON.stringify(groups) === lastSavedGroupsRef.current
                 ? 'All changes saved'
                 : 'Saving shared board…'}
             </p>
@@ -2045,6 +2458,180 @@ export function TaskListsBoard({ userId }: { userId: string }) {
           </Button>
         )}
       </div>
+
+      {boardLoaded && !boardSaveError && (
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto rounded-xl border border-mm-border bg-mm-surface p-2">
+          <span className="inline-flex shrink-0 items-center gap-1.5 px-2 text-xs font-semibold uppercase tracking-wide text-mm-muted">
+            <Folder size={15} aria-hidden="true" /> Groups
+          </span>
+          <button
+            type="button"
+            aria-pressed={selectedGroupId === null}
+            onClick={() => setSelectedGroupId(null)}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${selectedGroupId === null ? 'bg-mm-accent text-white' : 'text-mm-text hover:bg-mm-bg'}`}
+          >
+            All tasks <span className="text-xs opacity-75">{lists.length}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={selectedGroupId === UNGROUPED_TASK_GROUP}
+            onClick={() => setSelectedGroupId(UNGROUPED_TASK_GROUP)}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${selectedGroupId === UNGROUPED_TASK_GROUP ? 'bg-mm-accent text-white' : 'text-mm-text hover:bg-mm-bg'}`}
+          >
+            Ungrouped <span className="text-xs opacity-75">{ungroupedTaskCount}</span>
+          </button>
+          {groups.map((group) => {
+            const taskCount = lists.filter((list) => list.groupId === group.id).length;
+            const isSelected = selectedGroupId === group.id;
+            return (
+              <div
+                key={group.id}
+                className={`flex shrink-0 items-center gap-1 rounded-md border ${isSelected ? 'border-mm-accent bg-mm-accent text-white' : 'border-mm-border bg-white text-mm-text'}`}
+              >
+                {editingGroupId === group.id ? (
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      renameTaskGroup(group.id, editingGroupName);
+                    }}
+                    className="flex items-center gap-1 p-1"
+                  >
+                    <Input
+                      autoFocus
+                      aria-label="Group name"
+                      value={editingGroupName}
+                      onValueChange={setEditingGroupName}
+                      className="h-8 w-40 rounded border border-mm-border bg-white px-2 text-sm text-mm-text"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Save group name"
+                      disabled={!editingGroupName.trim()}
+                      className={`inline-flex size-8 items-center justify-center rounded disabled:opacity-50 ${isSelected ? 'text-white hover:bg-white/10' : 'text-mm-text hover:bg-mm-bg'}`}
+                    >
+                      <Check size={15} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancel group rename"
+                      onClick={() => setEditingGroupId(null)}
+                      className={`inline-flex size-8 items-center justify-center rounded ${isSelected ? 'text-white hover:bg-white/10' : 'text-mm-text hover:bg-mm-bg'}`}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedGroupId(group.id)}
+                      className="inline-flex items-center gap-2 rounded-l-md px-3 py-2 text-sm font-medium"
+                    >
+                      <Folder size={15} aria-hidden="true" />
+                      {group.name}
+                      <span className="text-xs opacity-75">{taskCount}</span>
+                    </button>
+                    {canManageTaskGroups && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Rename ${group.name}`}
+                          title={`Rename ${group.name}`}
+                          onClick={() => {
+                            setEditingGroupId(group.id);
+                            setEditingGroupName(group.name);
+                          }}
+                          className="inline-flex size-8 items-center justify-center rounded text-current opacity-70 hover:bg-black/5 hover:opacity-100"
+                        >
+                          <Pencil size={14} aria-hidden="true" />
+                        </button>
+                        <AlertDialog>
+                          <AlertDialogTrigger
+                            aria-label={`Delete ${group.name}`}
+                            title={`Delete ${group.name}`}
+                            className="mr-1 inline-flex size-8 items-center justify-center rounded text-white opacity-70 hover:bg-red-50 hover:text-red-700 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mm-accent"
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                          </AlertDialogTrigger>
+                          <AlertDialogBackdrop />
+                          <AlertDialogContent className="max-w-md rounded-xl border border-mm-border bg-mm-surface p-6 shadow-xl">
+                            <AlertDialogTitle className="text-lg font-semibold text-mm-text">
+                              Delete this group?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription className="mt-2 text-sm text-mm-muted">
+                              Tasks in “{group.name}” will remain on the board as ungrouped tasks.
+                            </AlertDialogDescription>
+                            <div className="mt-6 flex justify-end gap-2">
+                              <AlertDialogClose className="rounded-md border border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-none hover:bg-mm-bg hover:text-mm-text">
+                                Keep group
+                              </AlertDialogClose>
+                              <AlertDialogClose
+                                value="confirm"
+                                onClick={() => deleteTaskGroup(group.id)}
+                                className="rounded-md bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800"
+                              >
+                                Delete group
+                              </AlertDialogClose>
+                            </div>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
+          {canManageTaskGroups && (
+            isAddingGroup ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  createTaskGroup(groupNameDraft);
+                }}
+                className="flex shrink-0 items-center gap-1 rounded-md border border-dashed border-mm-accent bg-white p-1"
+              >
+                <Input
+                  autoFocus
+                  aria-label="New group name"
+                  value={groupNameDraft}
+                  onValueChange={setGroupNameDraft}
+                  placeholder="Group name"
+                  className="h-8 w-40 rounded border border-mm-border bg-white px-2 text-sm text-mm-text"
+                />
+                <button
+                  type="submit"
+                  aria-label="Create group"
+                  disabled={!groupNameDraft.trim()}
+                  className="inline-flex size-8 items-center justify-center rounded text-mm-text hover:bg-mm-bg disabled:opacity-50"
+                >
+                  <Check size={15} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Cancel group creation"
+                  onClick={() => {
+                    setIsAddingGroup(false);
+                    setGroupNameDraft('');
+                  }}
+                  className="inline-flex size-8 items-center justify-center rounded text-mm-text hover:bg-mm-bg"
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </form>
+            ) : (
+              <Button
+                type="button"
+                onClick={() => setIsAddingGroup(true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-dashed border-mm-border bg-white px-3 py-2 text-sm font-medium text-mm-text transition-colors hover:bg-mm-bg"
+              >
+                <Plus size={15} aria-hidden="true" /> Add group
+              </Button>
+            )
+          )}
+        </div>
+      )}
 
       {!boardLoaded && boardQuery.isError ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
@@ -2095,6 +2682,18 @@ export function TaskListsBoard({ userId }: { userId: string }) {
               : 'Ask an admin to create a task list for the team.'}
           </p>
         </div>
+      ) : visibleLists.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-mm-border bg-mm-surface px-6 py-12 text-center">
+          <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-mm-bg text-mm-muted">
+            <Folder size={20} aria-hidden="true" />
+          </div>
+          <h3 className="mt-3 text-sm font-semibold text-mm-text">
+            No tasks in this group yet
+          </h3>
+          <p className="mt-1 text-sm text-mm-muted">
+            Add a task while this group is selected, or choose another group above.
+          </p>
+        </div>
       ) : (
         <>
         <p id="task-list-reorder-help" className="sr-only">
@@ -2108,26 +2707,33 @@ export function TaskListsBoard({ userId }: { userId: string }) {
         </p>
         <TaskActivityTransferRoot
           value={Object.fromEntries(
-            lists.map((list) => [list.id, list.activities.map((activity) => activity.id)]),
+            visibleLists.map((list) => [list.id, list.activities.map((activity) => activity.id)]),
           )}
           labels={Object.fromEntries(
-            lists.flatMap((list) => list.activities.map((activity) => [activity.id, activity.title])),
+            visibleLists.flatMap((list) =>
+              list.activities.map((activity) => [activity.id, activity.title]),
+            ),
           )}
           listLabels={Object.fromEntries(
-            lists.map((list, index) => [list.id, list.title || `Task ${index + 1}`]),
+            visibleLists.map((list, index) => [list.id, list.title || `Task ${index + 1}`]),
           )}
-          disabledKeys={lists
+          disabledKeys={visibleLists
             .flatMap((list) =>
               list.activities
                 .filter((activity) => !activity.access?.canManageActivity && user?.role !== 'SUPER_ADMIN')
                 .map((activity) => activity.id),
             )}
-          canCreateInLists={lists.map((list) => list.id)}
+          canCreateInLists={visibleLists
+            .filter(
+              (list) =>
+                user?.role === 'SUPER_ADMIN' || list.access?.canManageTask,
+            )
+            .map((list) => list.id)}
           onValueChange={updateActivityOrders}
           className="contents"
         >
           {({ lists: activityOrders }) => (
-            <div className="flex min-h-[65vh] items-stretch gap-2">
+            <div className="flex min-h-[calc(100svh_-_24rem)] items-stretch gap-2">
               <div className="flex w-8 shrink-0 items-center justify-center">
                 <button
                   type="button"
@@ -2149,38 +2755,43 @@ export function TaskListsBoard({ userId }: { userId: string }) {
               <div
                 ref={taskBoardScrollRef}
                 onScroll={updateTaskScrollIndicator}
-                className="task-board-horizontal-scroll min-h-[65vh] min-w-0 flex-1 overflow-x-auto"
+                className="task-board-horizontal-scroll min-h-[calc(100svh_-_24rem)] min-w-0 flex-1 overflow-x-auto"
               >
         <TaskListReorderRoot
-          value={lists.map((list) => list.id)}
+          value={visibleLists.map((list) => list.id)}
           labels={Object.fromEntries(
-            lists.map((list) => [list.id, list.title || 'Untitled task']),
+            visibleLists.map((list) => [list.id, list.title || 'Untitled task']),
           )}
           onValueChange={(order) => {
-            if (user?.role === 'USER') return;
-            if (user?.role === 'ADMIN') {
-              const lockedListIds = new Set(
-                lists.filter((list) => !list.access?.canManageTask).map((list) => list.id),
-              );
-              const currentLockedOrder = lists
-                .map((list) => list.id)
-                .filter((id) => lockedListIds.has(id));
-              const nextLockedOrder = order.filter((id) => lockedListIds.has(id));
-              if (JSON.stringify(currentLockedOrder) !== JSON.stringify(nextLockedOrder)) return;
-            }
+            const manageableOrder =
+              user?.role === 'SUPER_ADMIN'
+                ? order
+                : order.filter((id) => manageableTaskIds.has(id));
+            let manageableIndex = 0;
+            const scopedOrder =
+              user?.role === 'SUPER_ADMIN'
+                ? order
+                : visibleLists.map((list) =>
+                    manageableTaskIds.has(list.id)
+                      ? manageableOrder[manageableIndex++]
+                      : list.id,
+                  );
+            const visibleListIds = new Set(visibleLists.map((list) => list.id));
             setLists((current) => {
               const byId = new Map(current.map((list) => [list.id, list]));
-              return order.flatMap((id) => {
-                const list = byId.get(id);
-                return list ? [list] : [];
+              let visibleIndex = 0;
+              return current.map((list) => {
+                if (!visibleListIds.has(list.id)) return list;
+                const nextList = byId.get(scopedOrder[visibleIndex++]);
+                return nextList ?? list;
               });
             });
           }}
-          className="m-0 flex min-h-[65vh] list-none items-stretch gap-4 p-0 pb-3"
+          className="m-0 flex min-h-[calc(100svh_-_24rem)] list-none items-stretch gap-4 p-0 pb-3"
         >
           {({ order }) =>
             order.map((listId, index) => {
-              const list = lists.find((item) => item.id === listId);
+              const list = visibleLists.find((item) => item.id === listId);
               if (!list) return null;
               const activities = (activityOrders[list.id] ?? []).flatMap((activityId) => {
                 const activity = activityById.get(activityId);
@@ -2192,7 +2803,8 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                   key={list.id}
                   value={list.id}
                   canReorder={
-                    user?.role !== 'USER' && (list.access?.canManageTask ?? false)
+                    user?.role === 'SUPER_ADMIN' ||
+                    (manageableTaskIds.size > 1 && (list.access?.canManageTask ?? false))
                   }
                   className="task-list-reorder-item"
                 >
@@ -2200,6 +2812,7 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                     <TaskListCard
                       list={list}
                       activities={activities}
+                      groups={groups}
                       index={index}
                       currentDate={currentDate}
                       onTitleChange={updateListTitle}
@@ -2216,9 +2829,11 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                       onActivityLabelColorChange={updateActivityLabelColor}
                       onActivityCustomLabelColorChange={updateActivityCustomLabelColor}
                       onActivityPermissionChange={updateActivityPermission}
+                      onActivityAssigneeChange={updateActivityAssignee}
                       onTaskPermissionChange={updateTaskPermission}
                       onColorChange={updateListColor}
                       onCustomColorChange={updateListCustomColor}
+                      onGroupChange={updateListGroup}
                       onDuplicate={duplicateList}
                       onDelete={deleteList}
                       assignableUsers={assignableUsers}
@@ -2227,7 +2842,8 @@ export function TaskListsBoard({ userId }: { userId: string }) {
                       canCreateActivities={list.access?.canCreateActivities ?? false}
                       canManageTask={list.access?.canManageTask ?? false}
                       canReorderTask={
-                        user?.role !== 'USER' && (list.access?.canManageTask ?? false)
+                        user?.role === 'SUPER_ADMIN' ||
+                        (manageableTaskIds.size > 1 && (list.access?.canManageTask ?? false))
                       }
                       isLoadingAssignableUsers={isLoadingAssignableUsers}
                       isAssignableUsersError={isAssignableUsersError}

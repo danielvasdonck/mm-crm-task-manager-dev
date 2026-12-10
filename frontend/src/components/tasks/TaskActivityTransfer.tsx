@@ -87,7 +87,10 @@ const taskActivityTransfer = definePrimitive({
         value: { kind: 'string', from: 'item', required: true },
         disabled: 'boolean',
       },
-      attrs: (_state, part) => ({ type: 'button', disabled: part.props.disabled }),
+      attrs: (_state, part) => ({
+        type: 'button',
+        disabled: part.props.disabled ? '' : undefined,
+      }),
       on: {
         pointerdown: (event, { api, key }) => api.transfer.pointerdown(event, key),
         keydown: (event, { api, key }) => api.transfer.keydown(event, key),

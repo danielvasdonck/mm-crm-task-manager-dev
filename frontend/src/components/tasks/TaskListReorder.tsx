@@ -53,7 +53,8 @@ const taskListReorder = definePrimitive({
       }
 
       clearDropDirectionHints?.();
-      const doc = root.ownerDocument;
+      const reorderRoot = root;
+      const doc = reorderRoot.ownerDocument;
       let lastX = event.clientX;
       let active = true;
 
@@ -64,7 +65,7 @@ const taskListReorder = definePrimitive({
         doc.removeEventListener('pointerup', onPointerEnd, true);
         doc.removeEventListener('pointercancel', onPointerEnd, true);
         doc.removeEventListener('keydown', onKeyDown, true);
-        root
+        reorderRoot
           .querySelectorAll<HTMLElement>('[data-task-list-reorder-item]')
           .forEach((item) => item.removeAttribute('data-drop-direction'));
         if (clearDropDirectionHints === clear) clearDropDirectionHints = undefined;
@@ -81,7 +82,7 @@ const taskListReorder = definePrimitive({
         if (Math.abs(deltaX) < 1) return;
 
         const direction = deltaX > 0 ? 'right' : 'left';
-        root
+        reorderRoot
           .querySelectorAll<HTMLElement>('[data-task-list-reorder-item]')
           .forEach((item) => {
             if (item.dataset.reorderKey === key) {
@@ -136,7 +137,7 @@ const taskListReorder = definePrimitive({
       },
       attrs: (state, part) => ({
         type: 'button',
-        disabled: part.props.disabled,
+        disabled: part.props.disabled ? '' : undefined,
         'data-grabbed': part.api.reorder.dragging(state, part.key) ? '' : undefined,
       }),
       on: {

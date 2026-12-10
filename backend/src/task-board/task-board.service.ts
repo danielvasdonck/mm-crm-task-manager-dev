@@ -25,10 +25,29 @@ type TaskPermission = {
   canManageTask: boolean;
 };
 
+type ActivityRosterPerson = {
+  userId: string;
+  name: string;
+  role: UserRole;
+};
+
+type ActivityPermissionRosterPerson = ActivityRosterPerson & {
+  source: 'task' | 'activity';
+};
+
+type TaskGroup = {
+  id: string;
+  name: string;
+};
+
 type Activity = Record<string, unknown> & {
   id: string;
   title: string;
   copySourceActivityId?: string;
+  assigneeIds?: string[];
+  assigneeId?: string;
+  assigneeRoster?: ActivityRosterPerson[];
+  permissionRoster?: ActivityPermissionRosterPerson[];
   permissions?: ActivityPermission[];
   access?: { canManageActivity: boolean };
 };
@@ -38,6 +57,7 @@ type StoredList = {
   title: string;
   color: string;
   customColor?: string;
+  groupId?: string;
   permissions?: TaskPermission[];
   activities: Activity[];
   createdById: string;
@@ -48,6 +68,7 @@ type IncomingList = {
   title: string;
   color: string;
   customColor?: string;
+  groupId?: string | null;
   permissions?: TaskPermission[];
   copySourceId?: string;
   activities: Activity[];
@@ -73,8 +94,16 @@ export class TaskBoardService {
   }
 
   private readStoredLists(value: Prisma.JsonValue): StoredList[] {
-    if (!Array.isArray(value)) return [];
-    return value.flatMap((entry) => {
+    const boardValue =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : undefined;
+    const storedLists = Array.isArray(value)
+      ? value
+      : Array.isArray(boardValue?.lists)
+        ? boardValue.lists
+        : [];
+    return storedLists.flatMap((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
       const item = entry as Record<string, unknown>;
       if (
@@ -96,8 +125,8 @@ export class TaskBoardService {
         ? item.permissions.flatMap((entry): TaskPermission[] => {
             if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
             const permission = entry as Record<string, unknown>;
-            return typeof permission.userId === 'string' && permission.canManageTask === true
-              ? [{ userId: permission.userId, canManageTask: true }]
+            return typeof permission.userId === 'string' && typeof permission.canManageTask === 'boolean'
+              ? [{ userId: permission.userId, canManageTask: permission.canManageTask }]
               : [];
           })
         : undefined;
@@ -110,11 +139,65 @@ export class TaskBoardService {
           title: item.title,
           color: typeof item.color === 'string' ? item.color : 'stone',
           customColor,
+          groupId: typeof item.groupId === 'string' ? item.groupId : undefined,
           permissions,
-          activities: activities.map((activity) => this.stripActivityAccess(activity)),
+          activities: activities.map((activity) => {
+            const legacyAssigneeId = activity.assigneeId;
+            const assigneeIds = Array.isArray(activity.assigneeIds)
+              ? [...new Set(activity.assigneeIds.filter(
+                  (id): id is string => typeof id === 'string' && Boolean(id.trim()),
+                ))]
+              : typeof legacyAssigneeId === 'string' && legacyAssigneeId.trim()
+                ? [legacyAssigneeId]
+                : undefined;
+            const { assigneeId: _legacyAssigneeId, ...activityData } = activity;
+            return this.stripActivityAccess({
+              ...activityData,
+              ...(assigneeIds === undefined ? {} : { assigneeIds }),
+            } as Activity);
+          }),
           createdById: typeof item.createdById === 'string' ? item.createdById : '',
         },
       ];
+    });
+  }
+
+  private readStoredGroups(value: Prisma.JsonValue): TaskGroup[] {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const storedGroups = (value as Record<string, unknown>).groups;
+    if (!Array.isArray(storedGroups)) return [];
+    return storedGroups.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const group = entry as Record<string, unknown>;
+      return typeof group.id === 'string' && typeof group.name === 'string'
+        ? [{ id: group.id, name: group.name }]
+        : [];
+    });
+  }
+
+  private parseIncomingGroups(value: unknown): TaskGroup[] {
+    if (!Array.isArray(value)) {
+      throw new BadRequestException('Task board groups must be an array');
+    }
+    const groupIds = new Set<string>();
+    return value.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new BadRequestException('Each task group must be an object');
+      }
+      const group = entry as Record<string, unknown>;
+      if (
+        typeof group.id !== 'string' ||
+        !group.id.trim() ||
+        typeof group.name !== 'string' ||
+        !group.name.trim()
+      ) {
+        throw new BadRequestException('Each task group needs an id and name');
+      }
+      if (groupIds.has(group.id)) {
+        throw new BadRequestException('Task group ids must be unique');
+      }
+      groupIds.add(group.id);
+      return { id: group.id, name: group.name.trim() };
     });
   }
 
@@ -170,6 +253,13 @@ export class TaskBoardService {
         (typeof customColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(customColor))) {
         throw new BadRequestException('Task bar colour must be a six-digit hex value');
       }
+      if (
+        list.groupId !== undefined &&
+        list.groupId !== null &&
+        typeof list.groupId !== 'string'
+      ) {
+        throw new BadRequestException('Task group id is invalid');
+      }
 
       const activities = list.activities.map((entryActivity) => {
         if (
@@ -191,6 +281,28 @@ export class TaskBoardService {
           throw new BadRequestException('Activity ids must be unique across the board');
         }
         activityIds.add(activity.id);
+        let assigneeIds: string[] | undefined;
+        const rawAssigneeIds = activity.assigneeIds !== undefined
+          ? activity.assigneeIds
+          : activity.assigneeId !== undefined
+            ? [activity.assigneeId]
+            : undefined;
+        if (rawAssigneeIds !== undefined) {
+          if (!Array.isArray(rawAssigneeIds)) {
+            throw new BadRequestException('Activity assignees must be an array of user ids');
+          }
+          const assigneeIdSet = new Set<string>();
+          assigneeIds = rawAssigneeIds.map((entryAssigneeId) => {
+            if (typeof entryAssigneeId !== 'string' || !entryAssigneeId.trim()) {
+              throw new BadRequestException('Each activity assignee needs a user id');
+            }
+            if (assigneeIdSet.has(entryAssigneeId)) {
+              throw new BadRequestException('Each person can only be assigned once per activity');
+            }
+            assigneeIdSet.add(entryAssigneeId);
+            return entryAssigneeId;
+          });
+        }
         let permissions: ActivityPermission[] | undefined;
         if (activity.permissions !== undefined) {
           if (!Array.isArray(activity.permissions)) {
@@ -222,7 +334,12 @@ export class TaskBoardService {
             };
           });
         }
-        const cleanActivity = this.stripActivityAccess(activity as Activity);
+        const { assigneeId: _legacyAssigneeId, ...activityData } = activity;
+        const cleanActivity = this.stripActivityAccess({
+          ...activityData,
+          ...(assigneeIds === undefined ? {} : { assigneeIds }),
+        } as Activity);
+        if (assigneeIds !== undefined) cleanActivity.assigneeIds = assigneeIds;
         if (permissions !== undefined) cleanActivity.permissions = permissions;
         return cleanActivity;
       });
@@ -232,6 +349,12 @@ export class TaskBoardService {
         title: list.title,
         color: typeof list.color === 'string' ? list.color : 'stone',
         customColor: typeof customColor === 'string' ? customColor : undefined,
+        groupId:
+          typeof list.groupId === 'string' && list.groupId.trim()
+            ? list.groupId
+            : list.groupId === null || list.groupId === ''
+              ? null
+              : undefined,
         permissions,
         copySourceId: typeof list.copySourceId === 'string' ? list.copySourceId : undefined,
         activities,
@@ -244,6 +367,9 @@ export class TaskBoardService {
       canEdit: _canEdit,
       canDelete: _canDelete,
       access: _access,
+      assigneeId: _legacyAssigneeId,
+      assigneeRoster: _assigneeRoster,
+      permissionRoster: _permissionRoster,
       ...data
     } = activity;
     return data as Activity;
@@ -255,6 +381,7 @@ export class TaskBoardService {
       title: list.title,
       color: list.color,
       customColor: list.customColor,
+      groupId: list.groupId,
       activities: list.activities.map((activity) => this.activityContent(activity)),
     };
   }
@@ -274,27 +401,26 @@ export class TaskBoardService {
     actorRole: UserRole,
     list: StoredList,
   ) {
-    if (this.hasTaskPermission(list, actorId, actorRole)) return true;
-    return activity.permissions?.some(
-      (permission) => permission.userId === actorId && permission.canManageActivity,
-    ) ?? false;
+    if (actorRole === UserRole.SUPER_ADMIN) return true;
+    const activityOverride = activity.permissions?.find(
+      (permission) => permission.userId === actorId,
+    );
+    if (activityOverride) return activityOverride.canManageActivity;
+    return this.hasTaskPermission(list, actorId, actorRole);
   }
 
   private hasTaskPermission(list: StoredList, actorId: string, actorRole: UserRole) {
-    return (
-      actorRole === UserRole.SUPER_ADMIN ||
-      (actorRole === UserRole.ADMIN && list.createdById === actorId) ||
-      (list.permissions?.some(
-        (permission) => permission.userId === actorId && permission.canManageTask,
-      ) ?? false)
-    );
+    if (actorRole === UserRole.SUPER_ADMIN) return true;
+    const taskOverride = list.permissions?.find((permission) => permission.userId === actorId);
+    if (taskOverride) return taskOverride.canManageTask;
+    return actorRole === UserRole.ADMIN && list.createdById === actorId;
   }
 
   private canCreateActivities(list: StoredList, actorId: string, actorRole: UserRole) {
-    return (
-      actorRole === UserRole.SUPER_ADMIN ||
-      (actorRole === UserRole.ADMIN && list.createdById === actorId)
-    );
+    if (actorRole === UserRole.SUPER_ADMIN) return true;
+    const taskOverride = list.permissions?.find((permission) => permission.userId === actorId);
+    if (taskOverride?.canManageTask === false) return false;
+    return actorRole === UserRole.ADMIN && list.createdById === actorId;
   }
 
   private matchesTaskCopy(source: StoredList, copy: IncomingList) {
@@ -315,11 +441,6 @@ export class TaskBoardService {
     legacyPermissions: LegacyTaskListPermission[] = [],
   ) {
     const byUser = new Map<string, ActivityPermission>();
-    for (const permission of activity.permissions ?? []) {
-      if (permission.canManageActivity) {
-        byUser.set(permission.userId, { userId: permission.userId, canManageActivity: true });
-      }
-    }
     for (const permission of legacyPermissions) {
       if (
         permission.canCreateActivities ||
@@ -329,11 +450,15 @@ export class TaskBoardService {
         byUser.set(permission.userId, { userId: permission.userId, canManageActivity: true });
       }
     }
+    for (const permission of activity.permissions ?? []) {
+      byUser.set(permission.userId, permission);
+    }
     return [...byUser.values()];
   }
 
   private async serializeBoard(
     lists: StoredList[],
+    groups: TaskGroup[],
     actorId: string,
     actorRole: UserRole,
     revision: number,
@@ -361,6 +486,9 @@ export class TaskBoardService {
         permissionUserIds.add(permission.userId);
       }
       for (const activity of list.activities) {
+        for (const assigneeId of activity.assigneeIds ?? []) {
+          permissionUserIds.add(assigneeId);
+        }
         for (const permission of activity.permissions ?? []) {
           permissionUserIds.add(permission.userId);
         }
@@ -373,26 +501,40 @@ export class TaskBoardService {
             isActive: true,
             role: { in: EDITABLE_ROLES },
           },
-          select: { id: true, role: true },
+          select: { id: true, name: true, role: true },
         })
       : [];
     const activeAssignableUserIds = new Set(activeAssignableUsers.map((user) => user.id));
+    const activeAssignableUsersById = new Map(
+      activeAssignableUsers.map((user) => [user.id, user]),
+    );
     const activeAssignableRoles = new Map(
       activeAssignableUsers.map((user) => [user.id, user.role]),
     );
 
     return {
       revision,
+      groups,
       lists: lists.map((list) => {
         const legacyPermissions = (byList.get(list.id) ?? []).filter(
           (permission) => permission.userId !== list.createdById,
         );
         const taskPermissions = (list.permissions ?? []).filter(
           (permission) =>
-            permission.canManageTask && activeAssignableUserIds.has(permission.userId),
+            activeAssignableUserIds.has(permission.userId),
         );
-        const taskPermissionIds = new Set(taskPermissions.map((permission) => permission.userId));
-        if (activeAssignableRoles.get(list.createdById) === UserRole.ADMIN) {
+        const taskPermissionIds = new Set(
+          taskPermissions
+            .filter((permission) => permission.canManageTask)
+            .map((permission) => permission.userId),
+        );
+        const ownerOverride = taskPermissions.find(
+          (permission) => permission.userId === list.createdById,
+        );
+        if (
+          activeAssignableRoles.get(list.createdById) === UserRole.ADMIN &&
+          ownerOverride?.canManageTask !== false
+        ) {
           taskPermissionIds.add(list.createdById);
         }
         return {
@@ -400,14 +542,53 @@ export class TaskBoardService {
           title: list.title,
           color: list.color,
           customColor: list.customColor,
+          groupId: list.groupId,
           activities: list.activities.map((activity) => {
             const { permissions: _storedPermissions, ...activityContent } =
               this.stripActivityAccess(activity);
             const permissions = this.normalizedActivityPermissions(activity, legacyPermissions)
               .filter((permission) => activeAssignableUserIds.has(permission.userId))
-              .filter((permission) => !taskPermissionIds.has(permission.userId));
+              .filter(
+                (permission) =>
+                  !taskPermissionIds.has(permission.userId) || !permission.canManageActivity,
+              );
+            const activityWithPermissions = { ...activity, permissions };
+            const activityList = { ...list, permissions: taskPermissions };
+            const permissionRoster = activeAssignableUsers.flatMap((candidate) => {
+              if (
+                !this.hasActivityPermission(
+                  activityWithPermissions,
+                  candidate.id,
+                  candidate.role,
+                  activityList,
+                )
+              ) {
+                return [];
+              }
+              return [{
+                userId: candidate.id,
+                name: candidate.name,
+                role: candidate.role,
+                source: taskPermissionIds.has(candidate.id) ? 'task' as const : 'activity' as const,
+              }];
+            });
+            const assigneeRoster = (activity.assigneeIds ?? []).flatMap((userId) => {
+              const candidate = activeAssignableUsersById.get(userId);
+              return candidate
+                ? [{ userId, name: candidate.name, role: candidate.role }]
+                : [];
+            });
             return {
               ...activityContent,
+              ...(activity.assigneeIds === undefined
+                ? {}
+                : {
+                    assigneeIds: activity.assigneeIds.filter((userId) =>
+                      activeAssignableUserIds.has(userId),
+                    ),
+                  }),
+              assigneeRoster,
+              permissionRoster,
               access: {
                 canManageActivity: this.hasActivityPermission(
                   { ...activity, permissions },
@@ -421,8 +602,11 @@ export class TaskBoardService {
           }),
           access: {
             canCreateActivities:
-              actorRole !== UserRole.USER &&
-              (actorRole === UserRole.SUPER_ADMIN || list.createdById === actorId),
+              this.canCreateActivities(
+                { ...list, permissions: taskPermissions },
+                actorId,
+                actorRole,
+              ),
             canManageTask: this.hasTaskPermission(
               { ...list, permissions: taskPermissions },
               actorId,
@@ -441,10 +625,52 @@ export class TaskBoardService {
     const board = await this.ensureBoard();
     return this.serializeBoard(
       this.readStoredLists(board.lists),
+      this.readStoredGroups(board.lists),
       actorId,
       actorRole,
       board.revision,
     );
+  }
+
+  async getAssignableActivityUsers(actorId: string, actorRole: UserRole) {
+    if (actorRole !== UserRole.SUPER_ADMIN) {
+      const board = await this.ensureBoard();
+      const lists = this.readStoredLists(board.lists);
+      const legacyGrants = lists.length > 0
+        ? await this.prisma.customTaskListPermission.findMany({
+            where: {
+              listId: { in: lists.map((list) => list.id) },
+              user: { isActive: true, role: { in: EDITABLE_ROLES } },
+            },
+          })
+        : [];
+      const legacyPermissionsByList = new Map<string, LegacyTaskListPermission[]>();
+      for (const grant of legacyGrants) {
+        const grants = legacyPermissionsByList.get(grant.listId) ?? [];
+        grants.push(grant);
+        legacyPermissionsByList.set(grant.listId, grants);
+      }
+      const canManageActivity = lists.some((list) => {
+        const legacyPermissions = (legacyPermissionsByList.get(list.id) ?? []).filter(
+          (permission) => permission.userId !== list.createdById,
+        );
+        return list.activities.some((activity) =>
+          this.hasActivityPermission(
+            { ...activity, permissions: this.normalizedActivityPermissions(activity, legacyPermissions) },
+            actorId,
+            actorRole,
+            list,
+          ),
+        );
+      });
+      if (!canManageActivity) return [];
+    }
+
+    return this.prisma.user.findMany({
+      where: { isActive: true, role: { in: EDITABLE_ROLES } },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, role: true },
+    });
   }
 
   async replaceBoard(
@@ -466,6 +692,18 @@ export class TaskBoardService {
       }
 
       const currentLists = this.readStoredLists(currentBoard.lists);
+      const currentGroups = this.readStoredGroups(currentBoard.lists);
+      const incomingGroups =
+        dto.groups === undefined ? currentGroups : this.parseIncomingGroups(dto.groups);
+      if (actorRole !== UserRole.SUPER_ADMIN && !this.same(currentGroups, incomingGroups)) {
+        throw new ForbiddenException('Only a super admin can manage task groups');
+      }
+      const validGroupIds = new Set(incomingGroups.map((group) => group.id));
+      for (const list of incoming) {
+        if (typeof list.groupId === 'string' && !validGroupIds.has(list.groupId)) {
+          throw new BadRequestException('A task refers to a group that does not exist');
+        }
+      }
       const grantRows = await tx.customTaskListPermission.findMany();
       const legacyPermissionsByList = new Map<string, LegacyTaskListPermission[]>();
       for (const grant of grantRows) {
@@ -514,10 +752,22 @@ export class TaskBoardService {
         if (existingList && list.permissions === undefined) {
           list.permissions = existingList.permissions ?? [];
         }
+        if (actorRole !== UserRole.SUPER_ADMIN && existingList) {
+          const nextGroupId =
+            list.groupId === undefined
+              ? existingList.groupId
+              : list.groupId || undefined;
+          if (nextGroupId !== existingList.groupId && !this.hasTaskPermission(existingList, actorId, actorRole)) {
+            throw new ForbiddenException('You do not have permission to move this task between groups');
+          }
+        }
         for (const activity of list.activities) {
           const existing = oldActivityLocations.get(activity.id);
           if (existing && activity.permissions === undefined) {
             activity.permissions = existing.activity.permissions ?? [];
+          }
+          if (existing && activity.assigneeIds === undefined) {
+            activity.assigneeIds = existing.activity.assigneeIds;
           }
         }
       }
@@ -534,15 +784,6 @@ export class TaskBoardService {
             throw new ForbiddenException('Users can only create a task by copying one they can manage');
           }
         }
-        const currentExistingOrder = currentLists
-          .filter((list) => nextIds.has(list.id))
-          .map((list) => list.id);
-        const nextExistingOrder = incoming
-          .filter((list) => currentById.has(list.id))
-          .map((list) => list.id);
-        if (!this.same(currentExistingOrder, nextExistingOrder)) {
-          throw new ForbiddenException('Users cannot reorder tasks');
-        }
         for (const current of currentLists) {
           const next = nextById.get(current.id);
           if (
@@ -557,21 +798,22 @@ export class TaskBoardService {
         }
       }
 
-      if (actorRole !== UserRole.SUPER_ADMIN && actorRole !== UserRole.USER) {
-        const currentLockedOrder = currentLists
-          .filter(
-            (list) =>
-              nextIds.has(list.id) && !this.hasTaskPermission(list, actorId, actorRole),
-          )
-          .map((list) => list.id);
-        const nextLockedOrder = incoming
-          .filter((list) => {
-            const current = currentById.get(list.id);
-            return current && !this.hasTaskPermission(current, actorId, actorRole);
-          })
-          .map((list) => list.id);
-        if (!this.same(currentLockedOrder, nextLockedOrder)) {
-          throw new ForbiddenException('You cannot reorder another user’s task lists');
+      if (actorRole !== UserRole.SUPER_ADMIN) {
+        const currentRetainedLists = currentLists.filter((list) => nextIds.has(list.id));
+        const nextRetainedLists = incoming.filter((list) => currentById.has(list.id));
+        for (let index = 0; index < currentRetainedLists.length; index += 1) {
+          const current = currentRetainedLists[index];
+          const next = nextRetainedLists[index];
+          if (
+            current &&
+            next &&
+            !this.hasTaskPermission(current, actorId, actorRole) &&
+            next.id !== current.id
+          ) {
+            throw new ForbiddenException(
+              'You can only reorder tasks you have permission to manage',
+            );
+          }
         }
       }
 
@@ -621,8 +863,21 @@ export class TaskBoardService {
             continue;
           }
           if (location.listId !== current.id) {
-            if (!this.hasActivityPermission(activity, actorId, actorRole, current)) {
-              throw new ForbiddenException('You do not have permission to move this activity');
+            const existingDestination = currentById.get(location.listId);
+            const destinationIsNewAndOwnedByActor =
+              !existingDestination &&
+              (actorRole === UserRole.ADMIN ||
+                (actorRole === UserRole.USER &&
+                  Boolean(nextById.get(location.listId)?.copySourceId)));
+            if (
+              !this.hasActivityPermission(activity, actorId, actorRole, current) ||
+              !(existingDestination
+                ? this.hasTaskPermission(existingDestination, actorId, actorRole)
+                : actorRole === UserRole.SUPER_ADMIN || destinationIsNewAndOwnedByActor)
+            ) {
+              throw new ForbiddenException(
+                'You need permission to manage the destination task before moving an activity there',
+              );
             }
             continue;
           }
@@ -679,6 +934,7 @@ export class TaskBoardService {
 
       const storedNext: StoredList[] = incoming.map((list) => {
         const existing = currentById.get(list.id);
+        const copySource = list.copySourceId ? currentById.get(list.copySourceId) : undefined;
         const taskPermissions = list.permissions ?? [];
         if (!existing && actorRole === UserRole.USER && list.copySourceId) {
           taskPermissions.push({ userId: actorId, canManageTask: true });
@@ -688,6 +944,10 @@ export class TaskBoardService {
           title: list.title,
           color: list.color,
           customColor: list.customColor,
+          groupId:
+            list.groupId === undefined
+              ? existing?.groupId ?? copySource?.groupId
+              : list.groupId || undefined,
           permissions: taskPermissions,
           activities: list.activities.map(({ copySourceActivityId: _copySource, ...activity }) =>
             activity,
@@ -701,6 +961,7 @@ export class TaskBoardService {
         if (list.createdById) permissionUserIds.add(list.createdById);
         for (const permission of list.permissions ?? []) permissionUserIds.add(permission.userId);
         for (const activity of list.activities) {
+          for (const assigneeId of activity.assigneeIds ?? []) permissionUserIds.add(assigneeId);
           for (const permission of activity.permissions ?? []) permissionUserIds.add(permission.userId);
         }
       }
@@ -718,22 +979,30 @@ export class TaskBoardService {
       const validUserRoles = new Map(validUsers.map((user) => [user.id, user.role]));
       for (const list of storedNext) {
         list.permissions = (list.permissions ?? []).filter(
-          (permission) =>
-            permission.canManageTask &&
-            validUserIds.has(permission.userId) &&
-            !(permission.userId === list.createdById && validUserRoles.get(permission.userId) === UserRole.ADMIN),
+          (permission) => validUserIds.has(permission.userId),
         );
         const inheritedPermissionIds = new Set(
-          list.permissions.map((permission) => permission.userId),
+          list.permissions
+            .filter((permission) => permission.canManageTask)
+            .map((permission) => permission.userId),
         );
-        if (validUserRoles.get(list.createdById) === UserRole.ADMIN) {
+        const ownerOverride = list.permissions.find(
+          (permission) => permission.userId === list.createdById,
+        );
+        if (
+          validUserRoles.get(list.createdById) === UserRole.ADMIN &&
+          ownerOverride?.canManageTask !== false
+        ) {
           inheritedPermissionIds.add(list.createdById);
         }
         for (const activity of list.activities) {
+          activity.assigneeIds = (activity.assigneeIds ?? []).filter((userId) =>
+            validUserIds.has(userId),
+          );
           activity.permissions = (activity.permissions ?? []).filter(
             (permission) =>
               validUserIds.has(permission.userId) &&
-              !inheritedPermissionIds.has(permission.userId),
+              (!inheritedPermissionIds.has(permission.userId) || !permission.canManageActivity),
           );
         }
       }
@@ -748,7 +1017,10 @@ export class TaskBoardService {
       const update = await tx.customTaskBoard.updateMany({
         where: { id: BOARD_ID, revision: dto.revision },
         data: {
-          lists: storedNext as unknown as Prisma.InputJsonValue,
+          lists: {
+            groups: incomingGroups,
+            lists: storedNext,
+          } as unknown as Prisma.InputJsonValue,
           revision: { increment: 1 },
         },
       });
@@ -762,6 +1034,7 @@ export class TaskBoardService {
     const updatedBoard = await this.ensureBoard();
     return this.serializeBoard(
       this.readStoredLists(updatedBoard.lists),
+      this.readStoredGroups(updatedBoard.lists),
       actorId,
       actorRole,
       updatedBoard.revision,
